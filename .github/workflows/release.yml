@@ -105,6 +105,8 @@ jobs:
               if match:
                   ctype = match.group("type")
                   scope = match.group("scope")
+                  if ctype == "chore" and (scope or "").strip().lower() == "release":
+                      continue
                   desc = match.group("desc").strip()
                   line = (
                       f"- **{scope}**: {desc} ({commit_ref})"
