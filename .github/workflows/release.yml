@@ -95,19 +95,28 @@ jobs:
               parts = record.split("\x1f")
               if len(parts) < 4:
                   continue
-              _, short_sha, subject = parts[0], parts[1], parts[2].strip()
+              full_sha, short_sha, subject = parts[0], parts[1], parts[2].strip()
+              commit_ref = (
+                  f"[`{short_sha}`](https://github.com/{repo}/commit/{full_sha})"
+                  if repo
+                  else f"`{short_sha}`"
+              )
               match = pattern.match(subject)
               if match:
                   ctype = match.group("type")
                   scope = match.group("scope")
                   desc = match.group("desc").strip()
-                  line = f"- **{scope}**: {desc} (`{short_sha}`)" if scope else f"- {desc} (`{short_sha}`)"
+                  line = (
+                      f"- **{scope}**: {desc} ({commit_ref})"
+                      if scope
+                      else f"- {desc} ({commit_ref})"
+                  )
                   bucket = ctype if ctype in ("feat", "fix", "docs") else "misc"
                   grouped[bucket].append(line)
               else:
-                  grouped["misc"].append(f"- {subject} (`{short_sha}`)")
+                  grouped["misc"].append(f"- {subject} ({commit_ref})")
 
-          lines = [f"# {tag}", ""]
+          lines = []
 
           for key, title in sections:
               items = grouped.get(key)
@@ -116,7 +125,7 @@ jobs:
                   lines.extend(items)
                   lines.append("")
 
-          if len(lines) == 2:
+          if not lines:
               lines.append("No notable changes recorded.")
               lines.append("")
 
