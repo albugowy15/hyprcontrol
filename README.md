@@ -17,29 +17,28 @@ Manage Wi-Fi, Bluetooth, and Battery & Power in one sharp, minimal, keyboard-fri
 
 ## Features
 
-HyprControl replaces `nm-applet` and `blueman-manager` in a single unified UI while keeping `nm-connection-editor` accessible on demand, and adds a Battery & Power panel.
+HyprControl is a unified system control center for managing network, Bluetooth, and battery & power settings in one place.
 
-### Wi-Fi (`NetworkManager`)
-- Power toggle and automatic background scanning on startup and tab switch (`Ctrl+R` for manual rescan; rate-limit cooldown errors are suppressed silently).
-- Deduplicated access point list with 4-level signal icons, band badges (`2.4G` / `5G` / `6G`), and unified security badges (`OPEN` muted / protected amber with lock icon).
-- Active connection card with **`[ Disconnect | ••• ]`** split button (floating **Edit** dropdown launching `nm-connection-editor`).
-- Network rows with **`[ Connect | ••• ]`** split button (**Edit** always shown; **Forget** shown only on saved networks).
-- Centered password dialog for new WPA2/WPA3 networks (with show/hide toggle and `Ctrl+V` paste) and `nm-connection-editor` handoff for `WPA-EAP` enterprise networks.
+### Wi-Fi
+- Toggle Wi-Fi power on or off with automatic scanning on startup and tab switch (`Ctrl+R` to rescan anytime).
+- Clean, deduplicated network list displaying signal strength, frequency band (`2.4G` / `5G` / `6G`), and open vs. protected security indicators.
+- One-click connect for open and saved networks, password dialog with show/hide toggle and clipboard paste for secured networks, and quick handoff to the system connection editor for advanced or enterprise configurations.
+- Quick actions to disconnect, edit connection settings, or forget saved networks.
 
-### Bluetooth (`BlueZ`)
-- Adapter power toggle, discoverable toggle, and **Scan / Stop Scan** with 20-second auto-stop countdown.
-- Grouped device list: **Connected** (with battery % badge when reported), **Paired**, and **Available** (with **Show unnamed** BLE beacon toggle).
-- Integrated `BlueZ` pairing agent with centered modals for passkey confirmation, authorization, PIN/passkey input, and display-only prompts.
+### Bluetooth
+- Toggle Bluetooth power and discoverability, and scan for nearby devices with an automatic 20-second scan stop.
+- Organized device list grouped into **Connected** (with battery level when available), **Paired**, and **Available** devices, plus a toggle to show or hide unnamed devices.
+- Built-in pairing dialogs supporting passkey confirmation, pairing authorization, PIN/passkey entry, and code display.
 
-### Battery & Power (`UPower` / sysfs + `asusctl` / `power-profiles-daemon`)
-- Current battery percentage, status badge (`Charging`, `Discharging`, `Full`), **Remaining Time** (automatically hidden when unavailable), and progress bar.
-- 4-card telemetry grid: **HEALTH**, **CAPACITY**, **CYCLES**, and **CHARGE LIMIT**.
-- Performance profile switcher probing `asusctl` first and automatically falling back to `power-profiles-daemon` over System D-Bus (displaying AC/Battery defaults when reported by `asusctl`).
+### Battery & Power
+- Live battery percentage, charging status, estimated remaining time (shown when available), and charge progress bar.
+- Battery health overview showing **Health**, **Capacity**, **Cycles**, and **Charge Limit**.
+- Performance profile switcher (**Quiet**, **Balanced**, **Performance**) with automatic system backend detection and AC/Battery default profile info when supported.
 
 ### Shell & UX
-- **Single-instance IPC**: invoking `hyprcontrol --tab ...` while already running pulls the existing window to the active Hyprland workspace, focuses it, and switches tabs over `$XDG_RUNTIME_DIR/hyprcontrol.sock`.
-- **Confirmation dialogs** for all destructive actions (**Disconnect**, **Forget**, **Remove**).
-- **Floating error toasts** (auto-dismiss after 5 seconds, manual close `×`, deduplicated, max 3 visible).
+- **Single-instance focus**: launching HyprControl while already open pulls the existing window to your active Hyprland workspace, focuses it, and switches directly to the requested tab.
+- **Confirmation dialogs** before destructive actions (**Disconnect**, **Forget**, **Remove**).
+- **Floating error toasts** with automatic dismissal and manual close so errors never shift the layout.
 
 ## Requirements
 
