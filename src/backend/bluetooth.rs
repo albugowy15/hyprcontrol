@@ -96,10 +96,10 @@ impl PairingRegistry {
 
     /// Rejects all pending requests (used during shutdown).
     pub fn cancel_all(&self) {
-        let drained: Vec<oneshot::Sender<PairingDecision>> = self
-            .pending
-            .lock()
-            .map_or_else(|_| Vec::new(), |mut guard| guard.drain().map(|(_, tx)| tx).collect());
+        let drained: Vec<oneshot::Sender<PairingDecision>> = self.pending.lock().map_or_else(
+            |_| Vec::new(),
+            |mut guard| guard.drain().map(|(_, tx)| tx).collect(),
+        );
         for tx in drained {
             let _ = tx.send(PairingDecision::Reject);
         }
@@ -469,9 +469,7 @@ impl BluetoothAdapter for BluerBluetoothAdapter {
             .discover_devices()
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()))?;
-        let task = tokio::spawn(async move {
-            while stream.next().await.is_some() {}
-        });
+        let task = tokio::spawn(async move { while stream.next().await.is_some() {} });
         *slot = Some(task);
         Ok(())
     }
@@ -572,7 +570,9 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
         if remaining.is_zero() {
             return Some(0);
         }
-        let secs = remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0));
+        let secs = remaining
+            .as_secs()
+            .saturating_add(u64::from(remaining.subsec_nanos() > 0));
         u8::try_from(secs.min(SCAN_TIMEOUT_SECS)).ok()
     }
 
@@ -599,7 +599,9 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
                     .await;
             }
             Err(err) => {
-                self.last_snapshot.busy_address.clone_from(&self.busy_address);
+                self.last_snapshot
+                    .busy_address
+                    .clone_from(&self.busy_address);
                 self.last_snapshot.error = Some(error_override.unwrap_or_else(|| err.to_string()));
                 let _ = self
                     .event_tx
@@ -652,7 +654,8 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
             }
             BluetoothCommand::SetScanning(true) => match self.adapter.start_discovery().await {
                 Ok(()) => {
-                    self.scan_deadline = Some(Instant::now() + Duration::from_secs(SCAN_TIMEOUT_SECS));
+                    self.scan_deadline =
+                        Some(Instant::now() + Duration::from_secs(SCAN_TIMEOUT_SECS));
                 }
                 Err(err) => error = Some(err.to_string()),
             },
@@ -718,50 +721,49 @@ pub async fn run_bluetooth_worker(
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let registry = PairingRegistry::default();
-    let adapter = match BluerBluetoothAdapter::connect_system(event_tx.clone(), registry.clone())
-        .await
-    {
-        Ok(adapter) => Arc::new(adapter),
-        Err(err) => {
-            let snap = BluetoothSnapshot {
-                error: Some(err.to_string()),
-                ..BluetoothSnapshot::default()
-            };
-            let _ = event_tx
-                .send(BackendEvent::BtUpdated(Box::new(snap.clone())))
-                .await;
-            loop {
-                tokio::select! {
-                    cmd = cmd_rx.recv() => {
-                        let Some(cmd) = cmd else { break };
-                        if let BluetoothCommand::PairingReply { id, decision } = cmd {
-                            registry.reply(id, decision);
-                            continue;
+    let adapter =
+        match BluerBluetoothAdapter::connect_system(event_tx.clone(), registry.clone()).await {
+            Ok(adapter) => Arc::new(adapter),
+            Err(err) => {
+                let snap = BluetoothSnapshot {
+                    error: Some(err.to_string()),
+                    ..BluetoothSnapshot::default()
+                };
+                let _ = event_tx
+                    .send(BackendEvent::BtUpdated(Box::new(snap.clone())))
+                    .await;
+                loop {
+                    tokio::select! {
+                        cmd = cmd_rx.recv() => {
+                            let Some(cmd) = cmd else { break };
+                            if let BluetoothCommand::PairingReply { id, decision } = cmd {
+                                registry.reply(id, decision);
+                                continue;
+                            }
+                            if let Ok(reconnected) = BluerBluetoothAdapter::connect_system(
+                                event_tx.clone(),
+                                registry.clone(),
+                            ).await {
+                                run_connected_bt_loop(
+                                    Arc::new(reconnected),
+                                    registry,
+                                    cmd_rx,
+                                    event_tx,
+                                    shutdown_rx,
+                                )
+                                .await;
+                                return;
+                            }
+                            let _ = event_tx
+                                .send(BackendEvent::BtUpdated(Box::new(snap.clone())))
+                                .await;
                         }
-                        if let Ok(reconnected) = BluerBluetoothAdapter::connect_system(
-                            event_tx.clone(),
-                            registry.clone(),
-                        ).await {
-                            run_connected_bt_loop(
-                                Arc::new(reconnected),
-                                registry,
-                                cmd_rx,
-                                event_tx,
-                                shutdown_rx,
-                            )
-                            .await;
-                            return;
-                        }
-                        let _ = event_tx
-                            .send(BackendEvent::BtUpdated(Box::new(snap.clone())))
-                            .await;
+                        _ = shutdown_rx.changed() => break,
                     }
-                    _ = shutdown_rx.changed() => break,
                 }
+                return;
             }
-            return;
-        }
-    };
+        };
 
     run_connected_bt_loop(adapter, registry, cmd_rx, event_tx, shutdown_rx).await;
 }
@@ -823,9 +825,7 @@ mod tests {
     mod bluetooth_service {
         use std::sync::{Arc, Mutex};
 
-        use crate::backend::bluetooth::{
-            BluetoothCommand, BluetoothService, PairingRegistry,
-        };
+        use crate::backend::bluetooth::{BluetoothCommand, BluetoothService, PairingRegistry};
         use crate::backend::traits::{BackendError, BluetoothAdapter, BluetoothError};
         use crate::models::{
             BackendEvent, BluetoothAdapterState, BluetoothSnapshot, PairingDecision,
@@ -849,14 +849,15 @@ mod tests {
             }
 
             fn recorded(&self) -> Vec<String> {
-                self.calls
-                    .lock()
-                    .map_or_else(|_| Vec::new(), |g| g.clone())
+                self.calls.lock().map_or_else(|_| Vec::new(), |g| g.clone())
             }
         }
 
         impl BluetoothAdapter for FakeBluetoothAdapter {
-            fn snapshot(&self) -> impl std::future::Future<Output = Result<BluetoothSnapshot, BackendError>> + Send {
+            fn snapshot(
+                &self,
+            ) -> impl std::future::Future<Output = Result<BluetoothSnapshot, BackendError>> + Send
+            {
                 std::future::ready(Ok(BluetoothSnapshot {
                     adapter: BluetoothAdapterState {
                         present: true,
@@ -873,42 +874,64 @@ mod tests {
                 }))
             }
 
-            fn set_powered(&self, powered: bool) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn set_powered(
+                &self,
+                powered: bool,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("powered:{powered}"));
                 std::future::ready(Ok(()))
             }
 
-            fn set_discoverable(&self, discoverable: bool) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn set_discoverable(
+                &self,
+                discoverable: bool,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("discoverable:{discoverable}"));
                 std::future::ready(Ok(()))
             }
 
-            fn start_discovery(&self) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn start_discovery(
+                &self,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record("start_discovery".to_owned());
                 std::future::ready(Ok(()))
             }
 
-            fn stop_discovery(&self) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn stop_discovery(
+                &self,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record("stop_discovery".to_owned());
                 std::future::ready(Ok(()))
             }
 
-            fn connect(&self, address: &str) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn connect(
+                &self,
+                address: &str,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("connect:{address}"));
                 std::future::ready(Ok(()))
             }
 
-            fn disconnect(&self, address: &str) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn disconnect(
+                &self,
+                address: &str,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("disconnect:{address}"));
                 std::future::ready(Ok(()))
             }
 
-            fn pair_and_connect(&self, address: &str) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn pair_and_connect(
+                &self,
+                address: &str,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("pair_and_connect:{address}"));
                 std::future::ready(Ok(()))
             }
 
-            fn remove(&self, address: &str) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn remove(
+                &self,
+                address: &str,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("remove:{address}"));
                 std::future::ready(Ok(()))
             }
@@ -918,16 +941,22 @@ mod tests {
         async fn auto_stops_discovery_when_deadline_expires() {
             let adapter = Arc::new(FakeBluetoothAdapter::new());
             let (tx, rx) = async_channel::unbounded();
-            let mut service = BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
+            let mut service =
+                BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
 
-            service.handle_command(BluetoothCommand::SetScanning(true)).await;
+            service
+                .handle_command(BluetoothCommand::SetScanning(true))
+                .await;
             assert!(service.is_scanning());
 
             service.expire_scan_deadline_now();
             service.tick_scan_timer().await;
 
             assert!(!service.is_scanning());
-            assert_eq!(adapter.recorded(), vec!["start_discovery", "stop_discovery"]);
+            assert_eq!(
+                adapter.recorded(),
+                vec!["start_discovery", "stop_discovery"]
+            );
             assert!(rx.try_recv().is_ok());
         }
 
@@ -953,10 +982,13 @@ mod tests {
         async fn emits_pair_and_connect_then_remove() {
             let adapter = Arc::new(FakeBluetoothAdapter::new());
             let (tx, _rx) = async_channel::unbounded();
-            let mut service = BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
+            let mut service =
+                BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
 
             service
-                .handle_command(BluetoothCommand::PairAndConnect("AA:BB:CC:DD:EE:FF".to_owned()))
+                .handle_command(BluetoothCommand::PairAndConnect(
+                    "AA:BB:CC:DD:EE:FF".to_owned(),
+                ))
                 .await;
             service
                 .handle_command(BluetoothCommand::Remove("AA:BB:CC:DD:EE:FF".to_owned()))

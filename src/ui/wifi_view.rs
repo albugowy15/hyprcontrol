@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, point, px,
+    Anchor, AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, point, px,
 };
 
 use crate::backend::traits::BackendClient;
@@ -60,8 +60,7 @@ impl<B: BackendClient> WifiView<B> {
     /// Creates a new [`WifiView`] bound to `backend`.
     #[must_use]
     pub fn new(backend: Arc<B>, cx: &mut Context<Self>) -> Self {
-        let password_input =
-            cx.new(|cx| TextInput::new("Enter Wi-Fi password", true, false, cx));
+        let password_input = cx.new(|cx| TextInput::new("Enter Wi-Fi password", true, false, cx));
         let input_sub = cx.subscribe(&password_input, |this, _input, event, cx| match event {
             TextInputEvent::Submit(password) => {
                 this.submit_password(password.clone(), cx);
@@ -171,9 +170,9 @@ impl<B: BackendClient> WifiView<B> {
         else {
             return;
         };
-        if let Err(err) = self
-            .backend
-            .connect_wifi(ssid, interface, (!password.is_empty()).then_some(password))
+        if let Err(err) =
+            self.backend
+                .connect_wifi(ssid, interface, (!password.is_empty()).then_some(password))
         {
             cx.emit(ErrorToastEvent(err.to_string()));
         }
@@ -280,61 +279,52 @@ impl<B: BackendClient> WifiView<B> {
 
         if menu_open {
             trigger_wrap = trigger_wrap.child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .bottom_0()
-                    .size_0()
-                    .child(
-                        deferred(
-                            anchored()
-                                .anchor(Anchor::TopRight)
-                                .offset(point(px(0.0), px(4.0)))
-                                .snap_to_window_with_margin(px(8.0))
-                                .child(
-                                    div()
-                                        .id("wifi-active-dropdown")
-                                        .occlude()
-                                        .w(px(156.0))
-                                        .bg(theme::surface())
-                                        .border_1()
-                                        .border_color(theme::border())
-                                        .shadow_md()
-                                        .rounded_none()
-                                        .flex()
-                                        .flex_col()
-                                        .on_mouse_down_out(cx.listener(
-                                            |this, _evt, _window, cx| {
+                div().absolute().right_0().bottom_0().size_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.0), px(4.0)))
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(
+                                div()
+                                    .id("wifi-active-dropdown")
+                                    .occlude()
+                                    .w(px(156.0))
+                                    .bg(theme::surface())
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .shadow_md()
+                                    .rounded_none()
+                                    .flex()
+                                    .flex_col()
+                                    .on_mouse_down_out(cx.listener(|this, _evt, _window, cx| {
+                                        this.open_menu_ssid = None;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .id("wifi-active-menu-edit")
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .text_color(theme::fg())
+                                            .on_click(cx.listener(|this, _evt, _window, cx| {
                                                 this.open_menu_ssid = None;
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .child(
-                                            div()
-                                                .id("wifi-active-menu-edit")
-                                                .px(px(10.0))
-                                                .py(px(7.0))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .cursor_pointer()
-                                                .text_size(px(10.0))
-                                                .text_color(theme::fg())
-                                                .on_click(cx.listener(
-                                                    |this, _evt, _window, cx| {
-                                                        this.open_menu_ssid = None;
-                                                        Self::open_nm_editor(cx);
-                                                    },
-                                                ))
-                                                .child(icon_svg(ICON_EDIT, 12.0, theme::fg_muted()))
-                                                .child("Edit"),
-                                        ),
-                                ),
-                        )
-                        .with_priority(1),
-                    ),
+                                                Self::open_nm_editor(cx);
+                                            }))
+                                            .child(icon_svg(ICON_EDIT, 12.0, theme::fg_muted()))
+                                            .child("Edit"),
+                                    ),
+                            ),
+                    )
+                    .with_priority(1),
+                ),
             );
         }
 
@@ -404,11 +394,7 @@ impl<B: BackendClient> WifiView<B> {
         let menu_open = self.open_menu_ssid.as_deref() == Some(net.ssid.as_str());
         let band = band_label(net.frequency_mhz);
         let signal_icon = wifi_signal_icon(signal_level(net.strength));
-        let signal_color = if is_top {
-            theme::accent()
-        } else {
-            theme::fg()
-        };
+        let signal_color = if is_top { theme::accent() } else { theme::fg() };
 
         let net_for_connect = net.clone();
         let ssid_for_menu = net.ssid.clone();
@@ -446,96 +432,85 @@ impl<B: BackendClient> WifiView<B> {
         if menu_open {
             // CONTEXT: Floating deferred/anchored overlay matches Figma 06 without shifting rows below.
             trigger_wrap = trigger_wrap.child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .bottom_0()
-                    .size_0()
-                    .child(
-                        deferred(
-                            anchored()
-                                .anchor(Anchor::TopRight)
-                                .offset(point(px(0.0), px(4.0)))
-                                .snap_to_window_with_margin(px(8.0))
-                                .child(
-                                    div()
-                                        .id(("wifi-row-dropdown", index))
-                                        .occlude()
-                                        .w(px(156.0))
-                                        .bg(theme::surface())
-                                        .border_1()
-                                        .border_color(theme::border())
-                                        .shadow_md()
-                                        .rounded_none()
-                                        .flex()
-                                        .flex_col()
-                                        .on_mouse_down_out(cx.listener(
-                                            |this, _evt, _window, cx| {
+                div().absolute().right_0().bottom_0().size_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.0), px(4.0)))
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(
+                                div()
+                                    .id(("wifi-row-dropdown", index))
+                                    .occlude()
+                                    .w(px(156.0))
+                                    .bg(theme::surface())
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .shadow_md()
+                                    .rounded_none()
+                                    .flex()
+                                    .flex_col()
+                                    .on_mouse_down_out(cx.listener(|this, _evt, _window, cx| {
+                                        this.open_menu_ssid = None;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .id(("wifi-menu-edit", index))
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .text_color(theme::fg())
+                                            .on_click(cx.listener(|this, _evt, _window, cx| {
                                                 this.open_menu_ssid = None;
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .child(
-                                            div()
-                                                .id(("wifi-menu-edit", index))
-                                                .px(px(10.0))
-                                                .py(px(7.0))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .cursor_pointer()
-                                                .text_size(px(10.0))
-                                                .text_color(theme::fg())
-                                                .on_click(cx.listener(
-                                                    |this, _evt, _window, cx| {
-                                                        this.open_menu_ssid = None;
-                                                        Self::open_nm_editor(cx);
-                                                    },
-                                                ))
-                                                .child(icon_svg(ICON_EDIT, 12.0, theme::fg_muted()))
-                                                .child("Edit"),
-                                        )
-                                        .when(is_known, |menu| {
-                                            menu.child(div().w_full().h(px(1.0)).bg(theme::border()))
-                                                .child(
-                                                    div()
-                                                        .id(("wifi-menu-forget", index))
-                                                        .px(px(10.0))
-                                                        .py(px(7.0))
-                                                        .flex()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .cursor_pointer()
-                                                        .text_size(px(10.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::danger())
-                                                        .on_click(cx.listener(
-                                                            move |this, _evt, _window, cx| {
-                                                                this.open_menu_ssid = None;
-                                                                this.modal = Some(
-                                                                    WifiModal::ConfirmForget {
-                                                                        ssid: ssid_for_forget
-                                                                            .clone(),
-                                                                    },
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(icon_svg(
-                                                            ICON_TRASH,
-                                                            12.0,
-                                                            theme::danger(),
-                                                        ))
-                                                        .child("Forget"),
-                                                )
-                                        }),
-                                ),
-                        )
-                        .with_priority(1),
-                    ),
+                                                Self::open_nm_editor(cx);
+                                            }))
+                                            .child(icon_svg(ICON_EDIT, 12.0, theme::fg_muted()))
+                                            .child("Edit"),
+                                    )
+                                    .when(is_known, |menu| {
+                                        menu.child(div().w_full().h(px(1.0)).bg(theme::border()))
+                                            .child(
+                                                div()
+                                                    .id(("wifi-menu-forget", index))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .cursor_pointer()
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme::danger())
+                                                    .on_click(cx.listener(
+                                                        move |this, _evt, _window, cx| {
+                                                            this.open_menu_ssid = None;
+                                                            this.modal =
+                                                                Some(WifiModal::ConfirmForget {
+                                                                    ssid: ssid_for_forget.clone(),
+                                                                });
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(icon_svg(
+                                                        ICON_TRASH,
+                                                        12.0,
+                                                        theme::danger(),
+                                                    ))
+                                                    .child("Forget"),
+                                            )
+                                    }),
+                            ),
+                    )
+                    .with_priority(1),
+                ),
             );
         }
 
@@ -570,7 +545,9 @@ impl<B: BackendClient> WifiView<B> {
                             .child(net.ssid.clone()),
                     )
                     .child(security_badge(net.security))
-                    .when(!band.is_empty(), |el| el.child(badge(band, BadgeTone::Muted))),
+                    .when(!band.is_empty(), |el| {
+                        el.child(badge(band, BadgeTone::Muted))
+                    }),
             )
             .child(trigger_wrap)
             .into_any_element()

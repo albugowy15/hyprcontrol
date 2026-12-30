@@ -113,8 +113,8 @@ impl SysfsBatteryReader {
             })
             .unwrap_or(0.0);
 
-        let charge_limit_percent = read_u64(dir.join("charge_control_end_threshold"))
-            .and_then(|v| u8::try_from(v).ok());
+        let charge_limit_percent =
+            read_u64(dir.join("charge_control_end_threshold")).and_then(|v| u8::try_from(v).ok());
         let cycle_count = read_u64(dir.join("cycle_count")).and_then(|v| u32::try_from(v).ok());
 
         let raw_status = read_trimmed(dir.join("status"));
@@ -220,7 +220,10 @@ impl HybridBatteryReader {
         .await
         .ok()?;
 
-        let present = proxy.get_property::<bool>("IsPresent").await.unwrap_or(true);
+        let present = proxy
+            .get_property::<bool>("IsPresent")
+            .await
+            .unwrap_or(true);
         let percentage = proxy.get_property::<f64>("Percentage").await.ok()?;
         let state = proxy.get_property::<u32>("State").await.unwrap_or(0);
         let time_to_empty = proxy.get_property::<i64>("TimeToEmpty").await.unwrap_or(0);
@@ -348,7 +351,10 @@ async fn find_upower_battery_path(conn: &Connection) -> Option<OwnedObjectPath> 
             continue;
         };
         let dev_type = dev.get_property::<u32>("Type").await.unwrap_or(0);
-        let power_supply = dev.get_property::<bool>("PowerSupply").await.unwrap_or(false);
+        let power_supply = dev
+            .get_property::<bool>("PowerSupply")
+            .await
+            .unwrap_or(false);
         if dev_type == 2 && power_supply {
             return Some(path);
         }
@@ -461,10 +467,7 @@ impl PowerProfileProvider for PowerProfilesDaemonProvider {
         let proxy = Proxy::new(&self.conn, self.bus_name, self.object_path, self.bus_name)
             .await
             .map_err(|err| BatteryError::Profile(err.to_string()))?;
-        let active = proxy
-            .get_property::<String>("ActiveProfile")
-            .await
-            .ok();
+        let active = proxy.get_property::<String>("ActiveProfile").await.ok();
         let raw_profiles: Vec<HashMap<String, zbus::zvariant::OwnedValue>> =
             proxy.get_property("Profiles").await.unwrap_or_default();
         let mut available_profiles = Vec::new();
@@ -843,7 +846,8 @@ mod tests {
         impl BatteryReader for FakeBatteryReader {
             fn read_metrics(
                 &self,
-            ) -> impl std::future::Future<Output = Result<BatteryMetrics, BackendError>> + Send {
+            ) -> impl std::future::Future<Output = Result<BatteryMetrics, BackendError>> + Send
+            {
                 std::future::ready(Ok(BatteryMetrics {
                     present: true,
                     percentage: 78.0,
@@ -870,7 +874,8 @@ mod tests {
 
             fn read_state(
                 &self,
-            ) -> impl std::future::Future<Output = Result<PowerProfileState, BackendError>> + Send {
+            ) -> impl std::future::Future<Output = Result<PowerProfileState, BackendError>> + Send
+            {
                 let active = self.active.lock().map(|g| g.clone()).ok();
                 std::future::ready(Ok(PowerProfileState {
                     backend: PowerProfileBackendKind::Asusctl,

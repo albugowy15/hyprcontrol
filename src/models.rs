@@ -343,9 +343,9 @@ pub fn filter_bluetooth_devices(
     devices: &[BluetoothDeviceItem],
     show_unnamed: bool,
 ) -> impl Iterator<Item = &BluetoothDeviceItem> {
-    devices
-        .iter()
-        .filter(move |device| show_unnamed || device.connected || device.paired || !device.is_unnamed())
+    devices.iter().filter(move |device| {
+        show_unnamed || device.connected || device.paired || !device.is_unnamed()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -637,9 +637,7 @@ pub fn parse_asusctl_profile_list(output: &str) -> Vec<String> {
 #[must_use]
 pub fn profile_info_from_id(id: &str) -> PowerProfileInfo {
     let (label, description) = match id.to_ascii_lowercase().as_str() {
-        "quiet" | "power-saver" | "low-power" => {
-            ("Quiet", "Lower fan noise & extended battery")
-        }
+        "quiet" | "power-saver" | "low-power" => ("Quiet", "Lower fan noise & extended battery"),
         "balanced" => ("Balanced", "Everyday thermal & power balance"),
         "performance" => ("Performance", "Maximum CPU/GPU boost & cooling"),
         _ => (id, "System performance profile"),
@@ -839,9 +837,27 @@ mod tests {
         #[test]
         fn sorts_connected_then_paired_then_available() {
             let mut list = vec![
-                dev("00:00:00:00:00:03", "Speaker", Some("Speaker"), false, false),
-                dev("00:00:00:00:00:02", "Keyboard", Some("Keyboard"), false, true),
-                dev("00:00:00:00:00:01", "Headphones", Some("Headphones"), true, true),
+                dev(
+                    "00:00:00:00:00:03",
+                    "Speaker",
+                    Some("Speaker"),
+                    false,
+                    false,
+                ),
+                dev(
+                    "00:00:00:00:00:02",
+                    "Keyboard",
+                    Some("Keyboard"),
+                    false,
+                    true,
+                ),
+                dev(
+                    "00:00:00:00:00:01",
+                    "Headphones",
+                    Some("Headphones"),
+                    true,
+                    true,
+                ),
             ];
             sort_bluetooth_devices(&mut list);
             let ordered: Vec<&str> = list.iter().map(BluetoothDeviceItem::display_name).collect();
@@ -852,7 +868,13 @@ mod tests {
         fn hides_unnamed_unpaired_beacons_when_disabled() {
             let list = vec![
                 dev("AA:BB:CC:DD:EE:01", "AA-BB-CC-DD-EE-01", None, false, false),
-                dev("AA:BB:CC:DD:EE:02", "MX Master 3", Some("MX Master 3"), false, false),
+                dev(
+                    "AA:BB:CC:DD:EE:02",
+                    "MX Master 3",
+                    Some("MX Master 3"),
+                    false,
+                    false,
+                ),
                 dev("AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:03", None, false, true),
             ];
             let hidden: Vec<&str> = filter_bluetooth_devices(&list, false)
@@ -893,7 +915,8 @@ mod tests {
 
         #[test]
         fn parses_asusctl_profile_get_with_and_without_colons() {
-            let output = "Active profile: Balanced\n\nAC profile Performance\nBattery profile Balanced\n";
+            let output =
+                "Active profile: Balanced\n\nAC profile Performance\nBattery profile Balanced\n";
             let parsed = parse_asusctl_profile_get(output);
             assert_eq!(parsed.active.as_deref(), Some("Balanced"));
             assert_eq!(parsed.ac.as_deref(), Some("Performance"));

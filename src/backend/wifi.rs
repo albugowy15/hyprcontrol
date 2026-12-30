@@ -311,8 +311,7 @@ impl<W: WifiAdapter> WifiService<W> {
                 password,
             } => {
                 if let Some(in_flight) = &self.connecting_ssid {
-                    self.last_snapshot.error =
-                        Some(format!("Already connecting to {in_flight}"));
+                    self.last_snapshot.error = Some(format!("Already connecting to {in_flight}"));
                     self.emit_current().await;
                     return;
                 }
@@ -324,7 +323,11 @@ impl<W: WifiAdapter> WifiService<W> {
                 } else {
                     Some(interface.as_str())
                 };
-                if let Err(err) = self.adapter.connect(&ssid, iface, password.as_deref()).await {
+                if let Err(err) = self
+                    .adapter
+                    .connect(&ssid, iface, password.as_deref())
+                    .await
+                {
                     error = Some(err.to_string());
                 }
                 self.connecting_ssid = None;
@@ -491,7 +494,10 @@ mod tests {
         }
 
         impl WifiAdapter for FakeWifiAdapter {
-            fn snapshot(&self) -> impl std::future::Future<Output = Result<WifiSnapshot, BackendError>> + Send {
+            fn snapshot(
+                &self,
+            ) -> impl std::future::Future<Output = Result<WifiSnapshot, BackendError>> + Send
+            {
                 let snap = self
                     .snapshot
                     .lock()
@@ -499,7 +505,10 @@ mod tests {
                 std::future::ready(Ok(snap))
             }
 
-            fn set_enabled(&self, enabled: bool) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn set_enabled(
+                &self,
+                enabled: bool,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("set_enabled:{enabled}"));
                 std::future::ready(Ok(()))
             }
@@ -527,12 +536,18 @@ mod tests {
                 std::future::ready(res)
             }
 
-            fn disconnect(&self, interface: Option<&str>) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn disconnect(
+                &self,
+                interface: Option<&str>,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("disconnect:{}", interface.unwrap_or("")));
                 std::future::ready(Ok(()))
             }
 
-            fn forget(&self, ssid: &str) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+            fn forget(
+                &self,
+                ssid: &str,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
                 self.record(format!("forget:{ssid}"));
                 std::future::ready(Ok(()))
             }
@@ -557,7 +572,9 @@ mod tests {
             while let Ok(evt) = rx.try_recv() {
                 last = Some(evt);
             }
-            assert!(matches!(last, Some(BackendEvent::WifiUpdated(ref s)) if s.error.is_none() && s.connecting_ssid.is_none()));
+            assert!(
+                matches!(last, Some(BackendEvent::WifiUpdated(ref s)) if s.error.is_none() && s.connecting_ssid.is_none())
+            );
         }
 
         #[tokio::test]

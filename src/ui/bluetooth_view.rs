@@ -118,7 +118,8 @@ impl<B: BackendClient> BluetoothView<B> {
 
     /// Starts Bluetooth discovery scan (bound to `Ctrl+R`).
     pub fn trigger_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.snapshot.adapter.powered && !self.snapshot.adapter.discovering
+        if self.snapshot.adapter.powered
+            && !self.snapshot.adapter.discovering
             && let Err(err) = self.backend.set_bt_scanning(true)
         {
             cx.emit(ErrorToastEvent(err.to_string()));
@@ -150,7 +151,9 @@ impl<B: BackendClient> BluetoothView<B> {
                 if let Ok(pk) = value.parse::<u32>() {
                     PairingDecision::Passkey(pk)
                 } else {
-                    cx.emit(ErrorToastEvent("Passkey must be numeric digits.".to_owned()));
+                    cx.emit(ErrorToastEvent(
+                        "Passkey must be numeric digits.".to_owned(),
+                    ));
                     return;
                 }
             }
@@ -481,16 +484,17 @@ impl<B: BackendClient> BluetoothView<B> {
         let (title, body, footer): (&'static str, AnyElement, AnyElement) = match &req.kind {
             PairingPromptKind::ConfirmPasskey { passkey } => {
                 let formatted = format!("{passkey:06}");
-                let spaced: String = formatted
-                    .chars()
-                    .enumerate()
-                    .fold(String::new(), |mut acc, (i, ch)| {
-                        if i > 0 {
-                            acc.push(' ');
-                        }
-                        acc.push(ch);
-                        acc
-                    });
+                let spaced: String =
+                    formatted
+                        .chars()
+                        .enumerate()
+                        .fold(String::new(), |mut acc, (i, ch)| {
+                            if i > 0 {
+                                acc.push(' ');
+                            }
+                            acc.push(ch);
+                            acc
+                        });
                 (
                     "CONFIRM PAIRING PASSKEY",
                     div()
@@ -714,10 +718,14 @@ impl<B: BackendClient> Render for BluetoothView<B> {
                 .collect();
         let connected: Vec<&BluetoothDeviceItem> =
             filtered.iter().filter(|d| d.connected).collect();
-        let paired: Vec<&BluetoothDeviceItem> =
-            filtered.iter().filter(|d| d.paired && !d.connected).collect();
-        let available: Vec<&BluetoothDeviceItem> =
-            filtered.iter().filter(|d| !d.paired && !d.connected).collect();
+        let paired: Vec<&BluetoothDeviceItem> = filtered
+            .iter()
+            .filter(|d| d.paired && !d.connected)
+            .collect();
+        let available: Vec<&BluetoothDeviceItem> = filtered
+            .iter()
+            .filter(|d| !d.paired && !d.connected)
+            .collect();
 
         let mut root = div()
             .relative()
@@ -740,7 +748,11 @@ impl<B: BackendClient> Render for BluetoothView<B> {
                 .gap(px(12.0));
 
             if !connected.is_empty() {
-                let mut sec = div().flex().flex_col().gap(px(6.0)).child(section_header("CONNECTED", None));
+                let mut sec = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(section_header("CONNECTED", None));
                 for (i, dev) in connected.iter().enumerate() {
                     sec = sec.child(self.render_device_row("conn", i, dev, cx));
                 }
@@ -748,7 +760,11 @@ impl<B: BackendClient> Render for BluetoothView<B> {
             }
 
             if !paired.is_empty() {
-                let mut sec = div().flex().flex_col().gap(px(6.0)).child(section_header("PAIRED", None));
+                let mut sec = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(section_header("PAIRED", None));
                 for (i, dev) in paired.iter().enumerate() {
                     sec = sec.child(self.render_device_row("paired", i, dev, cx));
                 }

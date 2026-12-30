@@ -83,7 +83,11 @@ pub fn toggle_switch(
     let (track_bg, track_border, thumb_color) = if is_on {
         (theme::accent(), theme::border_active(), theme::bg())
     } else {
-        (theme::surface_elevated(), theme::border(), theme::fg_muted())
+        (
+            theme::surface_elevated(),
+            theme::border(),
+            theme::fg_muted(),
+        )
     };
 
     let mut el = div()
@@ -264,9 +268,21 @@ pub fn split_button(
 #[must_use]
 pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> AnyElement {
     let (bg, border_color, text_color) = match tone {
-        BadgeTone::Accent => (theme::surface_active(), theme::border_active(), theme::accent()),
-        BadgeTone::Muted => (theme::surface_elevated(), theme::border(), theme::fg_muted()),
-        BadgeTone::Warning => (theme::warning_bg(), theme::border_warning(), theme::warning()),
+        BadgeTone::Accent => (
+            theme::surface_active(),
+            theme::border_active(),
+            theme::accent(),
+        ),
+        BadgeTone::Muted => (
+            theme::surface_elevated(),
+            theme::border(),
+            theme::fg_muted(),
+        ),
+        BadgeTone::Warning => (
+            theme::warning_bg(),
+            theme::border_warning(),
+            theme::warning(),
+        ),
         BadgeTone::Danger => (theme::danger_bg(), theme::border_danger(), theme::danger()),
     };
 
@@ -482,10 +498,7 @@ pub fn empty_state(
 }
 
 /// Renders a centered modal over a darkened translucent backdrop scrim.
-pub fn modal_scrim(
-    id: impl Into<ElementId>,
-    content: impl IntoElement,
-) -> impl IntoElement {
+pub fn modal_scrim(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     div()
         .id(id)
         .absolute()

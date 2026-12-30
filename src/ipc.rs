@@ -17,8 +17,7 @@ use crate::models::BackendEvent;
 const MAX_IPC_MESSAGE_BYTES: u64 = 4096;
 
 /// Hyprland IPC batch command pulling the window to the active workspace and focusing it.
-const HYPRLAND_FOCUS_BATCH: &str =
-    "[[BATCH]]dispatch movetoworkspace current,class:^hyprcontrol$;dispatch focuswindow class:^hyprcontrol$";
+const HYPRLAND_FOCUS_BATCH: &str = "[[BATCH]]dispatch movetoworkspace current,class:^hyprcontrol$;dispatch focuswindow class:^hyprcontrol$";
 
 /// Errors produced by the single-instance IPC client or server.
 #[derive(Debug, Error)]

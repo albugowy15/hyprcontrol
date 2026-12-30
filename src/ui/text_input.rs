@@ -63,7 +63,13 @@ impl TextInput {
     }
 
     /// Replaces masking and digit-only constraints and clears the current value.
-    pub fn reset(&mut self, placeholder: impl Into<String>, masked: bool, digits_only: bool, cx: &mut Context<Self>) {
+    pub fn reset(
+        &mut self,
+        placeholder: impl Into<String>,
+        masked: bool,
+        digits_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.value.clear();
         self.placeholder = placeholder.into();
         self.masked = masked;

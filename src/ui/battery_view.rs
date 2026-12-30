@@ -245,7 +245,11 @@ impl<B: BackendClient> BatteryView<B> {
             .child(stat_card("HEALTH", health, StatValueSize::Regular))
             .child(stat_card("CAPACITY", capacity, StatValueSize::Compact))
             .child(stat_card("CYCLES", cycles, StatValueSize::Regular))
-            .child(stat_card("CHARGE LIMIT", charge_limit, StatValueSize::Regular))
+            .child(stat_card(
+                "CHARGE LIMIT",
+                charge_limit,
+                StatValueSize::Regular,
+            ))
             .into_any_element()
     }
 
@@ -348,7 +352,12 @@ impl<B: BackendClient> BatteryView<B> {
                 "Install asusctl or power-profiles-daemon to switch profiles.",
             ));
         } else {
-            let mut row = div().w_full().flex().flex_row().items_stretch().gap(px(8.0));
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(8.0));
             for (idx, profile) in profiles.available_profiles.iter().enumerate() {
                 let is_active = profiles
                     .active_profile
@@ -359,7 +368,13 @@ impl<B: BackendClient> BatteryView<B> {
                     .switching_profile
                     .as_deref()
                     .is_some_and(|s| s.eq_ignore_ascii_case(&profile.id));
-                row = row.child(Self::render_profile_card(idx, profile, is_active, is_switching, cx));
+                row = row.child(Self::render_profile_card(
+                    idx,
+                    profile,
+                    is_active,
+                    is_switching,
+                    cx,
+                ));
             }
             card = card.child(row);
         }

@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyprcontrol::backend::traits::{BackendClient, MockBackendClient};
 use hyprcontrol::cli::ActiveTab;
-use hyprcontrol::ipc::{NoopFocuser, bind_ipc_listener, run_ipc_server, try_activate_existing_with};
+use hyprcontrol::ipc::{
+    NoopFocuser, bind_ipc_listener, run_ipc_server, try_activate_existing_with,
+};
 use hyprcontrol::models::{
     BackendCommand, BackendEvent, BatteryMetrics, BatterySnapshot, BatteryStatus,
     PowerProfileBackendKind, PowerProfileState,
