@@ -1,68 +1,90 @@
 [package]
 name = "hyprcontrol"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
-gpui = { version = "0.3.0", default-features = false, features = [
-  "wayland",
-  "font-kit",
-] }
-gpui_platform = { version = "0.3.0", default-features = false, features = [
-  "wayland",
-] }
-nmrs = "3.5.13"
-zbus = "5"
-tokio = { version = "1", features = [
-  "rt-multi-thread",
-  "sync",
-  "time",
-  "net",
-  "macros",
-  "process",
-  "io-util",
-] }
 async-channel = "2"
+clap = {
+  version = "4",
+  default-features = false,
+  features = [
+    "derive",
+    "help",
+    "std",
+    "usage",
+  ]
+}
 futures = "0.3"
-clap = { version = "4", default-features = false, features = [
-  "std",
-  "derive",
-  "help",
-  "usage",
-] }
+gpui = {
+  version = "0.3.0",
+  default-features = false,
+  features = [
+    "font-kit",
+    "wayland",
+  ]
+}
+gpui_platform = {
+  version = "0.3.0",
+  default-features = false,
+  features = [
+    "wayland",
+  ]
+}
+nmrs = "3.5.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tracing = { version = "0.1", default-features = false, features = [
-  "std",
-  "release_max_level_info",
-] }
-tracing-subscriber = { version = "0.3", default-features = false, features = [
-  "std",
-  "fmt",
-  "smallvec",
-  "tracing-log",
-  "env-filter",
-] }
-
-[lints.rust]
-future_incompatible = { level = "warn", priority = -1 }
-nonstandard_style = { level = "deny", priority = -1 }
-missing_docs = "warn"
+tokio = {
+  version = "1",
+  features = [
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "sync",
+    "time",
+  ]
+}
+tracing = {
+  version = "0.1",
+  default-features = false,
+  features = [
+    "release_max_level_info",
+    "std",
+  ]
+}
+tracing-subscriber = {
+  version = "0.3",
+  default-features = false,
+  features = [
+    "env-filter",
+    "fmt",
+    "smallvec",
+    "std",
+    "tracing-log",
+  ]
+}
+zbus = "5"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
-perf = { level = "deny", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-redundant_clone = "deny"
+expect_used = "deny"
 large_enum_variant = "deny"
 needless_collect = "deny"
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "deny", priority = -1 }
+redundant_clone = "deny"
 unwrap_used = "deny"
-expect_used = "deny"
+
+[lints.rust]
+future_incompatible = { level = "warn", priority = -1 }
+missing_docs = "warn"
+nonstandard_style = { level = "deny", priority = -1 }
 
 [profile.release]
 opt-level = "z"
-lto = true
-# codegen-units = 1
-panic = "abort"
 strip = true
+lto = true
+panic = "abort"
