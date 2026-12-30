@@ -1,20 +1,18 @@
-//! Bluetooth backend built on `bluer 0.17.4` with integrated `BlueZ` Pairing Agent.
+//! Bluetooth backend built directly on `BlueZ` System D-Bus via `zbus 5`
+//! with an integrated `org.bluez.Agent1` pairing agent.
 
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bluer::agent::{
-    Agent, AgentHandle, ReqError, ReqResult, RequestAuthorization, RequestConfirmation,
-    RequestPasskey, RequestPinCode,
-};
-use bluer::{Adapter, Address, Session};
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 use crate::backend::traits::{BackendError, BluetoothAdapter, BluetoothError};
 use crate::models::{
@@ -27,6 +25,20 @@ pub const SCAN_TIMEOUT_SECS: u64 = 20;
 
 /// Debounce delay coalescing bursts of `BlueZ` property events.
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(150);
+
+const BLUEZ_SERVICE: &str = "org.bluez";
+const BLUEZ_ROOT_PATH: &str = "/";
+const BLUEZ_AGENT_MANAGER_PATH: &str = "/org/bluez";
+const DEFAULT_ADAPTER_PATH: &str = "/org/bluez/hci0";
+
+const IFACE_ADAPTER: &str = "org.bluez.Adapter1";
+const IFACE_DEVICE: &str = "org.bluez.Device1";
+const IFACE_BATTERY: &str = "org.bluez.Battery1";
+const IFACE_AGENT_MANAGER: &str = "org.bluez.AgentManager1";
+const IFACE_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const IFACE_OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
+
+static NEXT_AGENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Internal command subset routed to [`BluetoothService`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,16 +118,495 @@ impl PairingRegistry {
     }
 }
 
-/// Production [`BluetoothAdapter`] backed by `BlueZ` via `bluer`.
-pub struct BluerBluetoothAdapter {
-    _session: Session,
-    adapter: Adapter,
-    _agent_handle: Option<AgentHandle>,
-    discovery_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+// ---------------------------------------------------------------------------
+// Pure D-Bus path / address / snapshot parsing helpers
+// ---------------------------------------------------------------------------
+
+fn normalize_mac_address(address: &str) -> Result<String, BluetoothError> {
+    let trimmed = address.trim();
+    let mut parts = trimmed.split(':');
+    let mut normalized = String::with_capacity(17);
+    let mut count = 0usize;
+
+    for part in parts.by_ref() {
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(BluetoothError::InvalidAddress(address.to_owned()));
+        }
+        if count > 0 {
+            normalized.push(':');
+        }
+        normalized.push_str(&part.to_ascii_uppercase());
+        count += 1;
+    }
+
+    if count != 6 {
+        return Err(BluetoothError::InvalidAddress(address.to_owned()));
+    }
+    Ok(normalized)
 }
 
-impl BluerBluetoothAdapter {
-    /// Connects to `BlueZ`, selects the default adapter, and registers the pairing agent.
+fn device_object_path(
+    adapter_path: &str,
+    address: &str,
+) -> Result<OwnedObjectPath, BluetoothError> {
+    let normalized = normalize_mac_address(address)?;
+    let path_str = format!("{adapter_path}/dev_{}", normalized.replace(':', "_"));
+    OwnedObjectPath::try_from(path_str)
+        .map_err(|_| BluetoothError::InvalidAddress(address.to_owned()))
+}
+
+fn mac_from_device_path(path: &str) -> Option<String> {
+    let segment = path.rsplit('/').next()?;
+    let raw = segment.strip_prefix("dev_")?;
+    let candidate = raw.replace('_', ":");
+    normalize_mac_address(&candidate).ok()
+}
+
+fn select_default_adapter_path(objects: &ManagedObjects) -> Option<OwnedObjectPath> {
+    let mut candidates: Vec<&OwnedObjectPath> = objects
+        .iter()
+        .filter(|(path, ifaces)| {
+            ifaces.contains_key(IFACE_ADAPTER) && path.as_str().starts_with("/org/bluez/")
+        })
+        .map(|(path, _)| path)
+        .collect();
+    if let Some(hci0) = candidates
+        .iter()
+        .find(|p| p.as_str() == DEFAULT_ADAPTER_PATH)
+    {
+        return Some((*hci0).clone());
+    }
+    candidates.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    candidates.into_iter().next().cloned()
+}
+
+fn prop_string(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+    let val = props.get(key)?;
+    <&str>::try_from(val).ok().map(str::to_owned)
+}
+
+fn prop_bool(props: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+    let val = props.get(key)?;
+    bool::try_from(val).ok()
+}
+
+fn prop_u8(props: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
+    let val = props.get(key)?;
+    u8::try_from(val).ok()
+}
+
+fn parse_snapshot_from_managed_objects(
+    objects: &ManagedObjects,
+    adapter_path: &OwnedObjectPath,
+) -> Result<BluetoothSnapshot, BluetoothError> {
+    let adapter_props = objects
+        .get(adapter_path)
+        .and_then(|ifaces| ifaces.get(IFACE_ADAPTER))
+        .ok_or_else(|| BluetoothError::Unavailable("Bluetooth adapter disappeared".to_owned()))?;
+
+    let alias = prop_string(adapter_props, "Alias").unwrap_or_default();
+    let address = prop_string(adapter_props, "Address").unwrap_or_default();
+    let powered = prop_bool(adapter_props, "Powered").unwrap_or(false);
+    let discoverable = prop_bool(adapter_props, "Discoverable").unwrap_or(false);
+    let discovering = prop_bool(adapter_props, "Discovering").unwrap_or(false);
+
+    let prefix = format!("{}/", adapter_path.as_str());
+    let mut devices = Vec::new();
+    for (path, ifaces) in objects {
+        let Some(rest) = path.as_str().strip_prefix(&prefix) else {
+            continue;
+        };
+        if rest.contains('/') {
+            continue;
+        }
+        let Some(dev_props) = ifaces.get(IFACE_DEVICE) else {
+            continue;
+        };
+        let Some(dev_alias) = prop_string(dev_props, "Alias") else {
+            continue;
+        };
+        let Some(dev_addr) =
+            prop_string(dev_props, "Address").or_else(|| mac_from_device_path(path.as_str()))
+        else {
+            continue;
+        };
+        let name = prop_string(dev_props, "Name");
+        let icon = prop_string(dev_props, "Icon");
+        let connected = prop_bool(dev_props, "Connected").unwrap_or(false);
+        let paired = prop_bool(dev_props, "Paired").unwrap_or(false);
+        let trusted = prop_bool(dev_props, "Trusted").unwrap_or(false);
+        let battery_percent = ifaces
+            .get(IFACE_BATTERY)
+            .and_then(|bat_props| prop_u8(bat_props, "Percentage"));
+
+        devices.push(BluetoothDeviceItem {
+            address: dev_addr,
+            alias: dev_alias,
+            name,
+            icon,
+            connected,
+            paired,
+            trusted,
+            battery_percent,
+        });
+    }
+    sort_bluetooth_devices(&mut devices);
+
+    Ok(BluetoothSnapshot {
+        adapter: BluetoothAdapterState {
+            present: true,
+            alias,
+            address,
+            powered,
+            discoverable,
+            discovering,
+            scan_remaining_secs: None,
+        },
+        devices,
+        busy_address: None,
+        error: None,
+    })
+}
+
+fn is_zbus_error_name(err: &zbus::Error, expected: &str) -> bool {
+    matches!(err, zbus::Error::MethodError(name, _, _) if name.as_str() == expected)
+}
+
+// ---------------------------------------------------------------------------
+// BlueZ Pairing Agent (`org.bluez.Agent1`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.bluez.Error")]
+enum AgentError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    Rejected(String),
+    Canceled(String),
+}
+
+struct BluezPairingAgent {
+    conn: Connection,
+    event_tx: async_channel::Sender<BackendEvent>,
+    registry: PairingRegistry,
+    cancel: tokio::sync::Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl BluezPairingAgent {
+    fn new(
+        conn: Connection,
+        event_tx: async_channel::Sender<BackendEvent>,
+        registry: PairingRegistry,
+    ) -> Self {
+        Self {
+            conn,
+            event_tx,
+            registry,
+            cancel: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn arm_cancel(&self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        *self.cancel.lock().await = Some(tx);
+        rx
+    }
+
+    async fn trigger_cancel(&self) {
+        if let Some(tx) = self.cancel.lock().await.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    async fn resolve_device_identity(&self, device: &ObjectPath<'_>) -> (String, String) {
+        let fallback_addr = mac_from_device_path(device.as_str()).unwrap_or_default();
+        let Ok(proxy) = Proxy::new(&self.conn, BLUEZ_SERVICE, device.as_str(), IFACE_DEVICE).await
+        else {
+            return (fallback_addr.clone(), fallback_addr);
+        };
+        let address = proxy
+            .get_property::<String>("Address")
+            .await
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_addr);
+        if let Ok(name) = proxy.get_property::<String>("Name").await
+            && !name.trim().is_empty()
+        {
+            return (name, address);
+        }
+        if let Ok(alias) = proxy.get_property::<String>("Alias").await
+            && !alias.trim().is_empty()
+        {
+            return (alias, address);
+        }
+        (address.clone(), address)
+    }
+
+    async fn run_interactive_prompt(
+        &self,
+        device: &ObjectPath<'_>,
+        kind: PairingPromptKind,
+    ) -> Result<PairingDecision, AgentError> {
+        let cancel_rx = self.arm_cancel().await;
+        let (device_name, device_address) = self.resolve_device_identity(device).await;
+        let (id, reply_rx) = self.registry.register();
+        let _ = self
+            .event_tx
+            .send(BackendEvent::BtPairingPrompt(Some(Box::new(
+                PairingRequest {
+                    id,
+                    device_name,
+                    device_address,
+                    kind,
+                },
+            ))))
+            .await;
+
+        let result = tokio::select! {
+            reply = reply_rx => Ok(reply.unwrap_or(PairingDecision::Reject)),
+            _ = cancel_rx => Err(AgentError::Canceled("request canceled".to_owned())),
+        };
+        self.registry.remove(id);
+        let _ = self
+            .event_tx
+            .send(BackendEvent::BtPairingPrompt(None))
+            .await;
+        result
+    }
+}
+
+#[allow(clippy::unwrap_used)]
+#[zbus::interface(name = "org.bluez.Agent1")]
+impl BluezPairingAgent {
+    async fn release(&self) {
+        self.trigger_cancel().await;
+    }
+
+    async fn cancel(&self) {
+        self.trigger_cancel().await;
+    }
+
+    async fn request_pin_code(&self, device: ObjectPath<'_>) -> Result<String, AgentError> {
+        match self
+            .run_interactive_prompt(&device, PairingPromptKind::RequestPinCode)
+            .await?
+        {
+            PairingDecision::PinCode(pin) => Ok(pin),
+            _ => Err(AgentError::Rejected("pairing rejected".to_owned())),
+        }
+    }
+
+    async fn display_pin_code(
+        &self,
+        device: ObjectPath<'_>,
+        pincode: String,
+    ) -> Result<(), AgentError> {
+        let cancel_rx = self.arm_cancel().await;
+        let (device_name, device_address) = self.resolve_device_identity(&device).await;
+        let _ = self
+            .event_tx
+            .send(BackendEvent::BtPairingPrompt(Some(Box::new(
+                PairingRequest {
+                    id: 0,
+                    device_name,
+                    device_address,
+                    kind: PairingPromptKind::DisplayPinCode { pincode },
+                },
+            ))))
+            .await;
+        let cancel_tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            // Only clear the prompt on an explicit Cancel/Release, not when superseded.
+            if cancel_rx.await.is_ok() {
+                let _ = cancel_tx.send(BackendEvent::BtPairingPrompt(None)).await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn request_passkey(&self, device: ObjectPath<'_>) -> Result<u32, AgentError> {
+        match self
+            .run_interactive_prompt(&device, PairingPromptKind::RequestPasskey)
+            .await?
+        {
+            PairingDecision::Passkey(pk) => Ok(pk),
+            _ => Err(AgentError::Rejected("pairing rejected".to_owned())),
+        }
+    }
+
+    async fn display_passkey(
+        &self,
+        device: ObjectPath<'_>,
+        passkey: u32,
+        entered: u16,
+    ) -> Result<(), AgentError> {
+        let cancel_rx = self.arm_cancel().await;
+        let (device_name, device_address) = self.resolve_device_identity(&device).await;
+        let _ = self
+            .event_tx
+            .send(BackendEvent::BtPairingPrompt(Some(Box::new(
+                PairingRequest {
+                    id: 0,
+                    device_name,
+                    device_address,
+                    kind: PairingPromptKind::DisplayPasskey { passkey, entered },
+                },
+            ))))
+            .await;
+        let cancel_tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            // BlueZ sends repeated DisplayPasskey updates as digits are entered;
+            // only clear the modal when BlueZ calls Cancel or Release.
+            if cancel_rx.await.is_ok() {
+                let _ = cancel_tx.send(BackendEvent::BtPairingPrompt(None)).await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn request_confirmation(
+        &self,
+        device: ObjectPath<'_>,
+        passkey: u32,
+    ) -> Result<(), AgentError> {
+        match self
+            .run_interactive_prompt(&device, PairingPromptKind::ConfirmPasskey { passkey })
+            .await?
+        {
+            PairingDecision::Accept => Ok(()),
+            _ => Err(AgentError::Rejected("pairing rejected".to_owned())),
+        }
+    }
+
+    async fn request_authorization(&self, device: ObjectPath<'_>) -> Result<(), AgentError> {
+        match self
+            .run_interactive_prompt(&device, PairingPromptKind::Authorize)
+            .await?
+        {
+            PairingDecision::Accept => Ok(()),
+            _ => Err(AgentError::Rejected("pairing rejected".to_owned())),
+        }
+    }
+
+    #[allow(clippy::unused_self)]
+    fn authorize_service(&self, device: ObjectPath<'_>, uuid: String) -> Result<(), AgentError> {
+        let _ = (device, uuid);
+        Err(AgentError::Rejected(
+            "service authorization not supported".to_owned(),
+        ))
+    }
+}
+
+struct AgentRegistration {
+    conn: Connection,
+    path: OwnedObjectPath,
+}
+
+impl Drop for AgentRegistration {
+    fn drop(&mut self) {
+        let conn = self.conn.clone();
+        let path = self.path.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Ok(proxy) = Proxy::new(
+                    &conn,
+                    BLUEZ_SERVICE,
+                    BLUEZ_AGENT_MANAGER_PATH,
+                    IFACE_AGENT_MANAGER,
+                )
+                .await
+                {
+                    let _: Result<(), zbus::Error> =
+                        proxy.call("UnregisterAgent", &(path.as_ref(),)).await;
+                }
+                let _ = conn
+                    .object_server()
+                    .remove::<BluezPairingAgent, _>(&path)
+                    .await;
+            });
+        }
+    }
+}
+
+async fn register_pairing_agent(
+    conn: &Connection,
+    event_tx: async_channel::Sender<BackendEvent>,
+    registry: PairingRegistry,
+) -> Option<AgentRegistration> {
+    let seq = NEXT_AGENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = OwnedObjectPath::try_from(format!(
+        "/org/hyprcontrol/agent/{}_{}",
+        std::process::id(),
+        seq
+    ))
+    .ok()?;
+
+    let agent = BluezPairingAgent::new(conn.clone(), event_tx, registry);
+    if let Err(err) = conn.object_server().at(&path, agent).await {
+        tracing::warn!(error = %err, "failed to export BlueZ pairing agent");
+        return None;
+    }
+
+    let manager = match Proxy::new(
+        conn,
+        BLUEZ_SERVICE,
+        BLUEZ_AGENT_MANAGER_PATH,
+        IFACE_AGENT_MANAGER,
+    )
+    .await
+    {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to create BlueZ AgentManager1 proxy");
+            let _ = conn
+                .object_server()
+                .remove::<BluezPairingAgent, _>(&path)
+                .await;
+            return None;
+        }
+    };
+
+    if let Err(err) = manager
+        .call::<_, _, ()>("RegisterAgent", &(path.as_ref(), "KeyboardDisplay"))
+        .await
+    {
+        tracing::warn!(error = %err, "BlueZ agent registration failed");
+        let _ = conn
+            .object_server()
+            .remove::<BluezPairingAgent, _>(&path)
+            .await;
+        return None;
+    }
+
+    if let Err(err) = manager
+        .call::<_, _, ()>("RequestDefaultAgent", &(path.as_ref(),))
+        .await
+    {
+        // CONTEXT: Another desktop agent may hold default; keep our non-default registration active.
+        tracing::warn!(error = %err, "default BlueZ agent request failed; keeping non-default registration");
+    }
+
+    Some(AgentRegistration {
+        conn: conn.clone(),
+        path,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Production BlueZ Adapter
+// ---------------------------------------------------------------------------
+
+/// Production [`BluetoothAdapter`] backed directly by `BlueZ` via `zbus`.
+pub struct BluezBluetoothAdapter {
+    conn: Connection,
+    adapter_path: OwnedObjectPath,
+    _agent: Option<AgentRegistration>,
+    discovering: tokio::sync::Mutex<bool>,
+}
+
+impl BluezBluetoothAdapter {
+    /// Connects to `BlueZ` on System D-Bus, selects the default adapter, and registers the pairing agent.
     ///
     /// # Errors
     ///
@@ -124,415 +615,197 @@ impl BluerBluetoothAdapter {
         event_tx: async_channel::Sender<BackendEvent>,
         registry: PairingRegistry,
     ) -> Result<Self, BluetoothError> {
-        let session = Session::new()
+        let conn = Connection::system()
             .await
             .map_err(|err| BluetoothError::Unavailable(err.to_string()))?;
-        let adapter = session
-            .default_adapter()
+        let om = ObjectManagerProxy::new(&conn, BLUEZ_SERVICE, BLUEZ_ROOT_PATH)
             .await
             .map_err(|err| BluetoothError::Unavailable(err.to_string()))?;
-        let agent_handle = register_pairing_agent(&session, &adapter, event_tx, registry).await;
+        let objects = om
+            .get_managed_objects()
+            .await
+            .map_err(|err| BluetoothError::Unavailable(err.to_string()))?;
+        let adapter_path = select_default_adapter_path(&objects)
+            .ok_or_else(|| BluetoothError::Unavailable("no Bluetooth adapter found".to_owned()))?;
+        let agent = register_pairing_agent(&conn, event_tx, registry).await;
         Ok(Self {
-            _session: session,
-            adapter,
-            _agent_handle: agent_handle,
-            discovery_task: tokio::sync::Mutex::new(None),
+            conn,
+            adapter_path,
+            _agent: agent,
+            discovering: tokio::sync::Mutex::new(false),
         })
     }
 
-    /// Returns a reference to the underlying `bluer::Adapter`.
-    #[must_use]
-    pub fn adapter(&self) -> &Adapter {
-        &self.adapter
-    }
-}
+    /// Subscribes to `BlueZ` `PropertiesChanged` and `ObjectManager` signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BluetoothError::Operation`] if D-Bus match rules cannot be registered.
+    pub async fn events(
+        &self,
+    ) -> Result<impl Stream<Item = ()> + Unpin + Send + 'static, BluetoothError> {
+        let props_rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender(BLUEZ_SERVICE)
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .interface(IFACE_PROPERTIES)
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .member("PropertiesChanged")
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .path_namespace(self.adapter_path.as_ref())
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .build();
 
-async fn device_display_name(adapter: &Adapter, address: Address) -> String {
-    if let Ok(device) = adapter.device(address) {
-        if let Ok(Some(name)) = device.name().await
-            && !name.trim().is_empty()
-        {
-            return name;
-        }
-        if let Ok(alias) = device.alias().await
-            && !alias.trim().is_empty()
-        {
-            return alias;
-        }
-    }
-    address.to_string()
-}
+        let om_rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender(BLUEZ_SERVICE)
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .interface(IFACE_OBJECT_MANAGER)
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .path(BLUEZ_ROOT_PATH)
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .build();
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "registers all six BlueZ Agent1 callbacks in one cohesive struct literal"
-)]
-fn build_agent(
-    request_default: bool,
-    adapter: &Adapter,
-    event_tx: &async_channel::Sender<BackendEvent>,
-    registry: &PairingRegistry,
-) -> Agent {
-    let adapter_confirm = adapter.clone();
-    let tx_confirm = event_tx.clone();
-    let reg_confirm = registry.clone();
-
-    let adapter_auth = adapter.clone();
-    let tx_auth = event_tx.clone();
-    let reg_auth = registry.clone();
-
-    let adapter_pin = adapter.clone();
-    let tx_pin = event_tx.clone();
-    let reg_pin = registry.clone();
-
-    let adapter_pk = adapter.clone();
-    let tx_pk = event_tx.clone();
-    let reg_pk = registry.clone();
-
-    let adapter_disp_pk = adapter.clone();
-    let tx_disp_pk = event_tx.clone();
-
-    let adapter_disp_pin = adapter.clone();
-    let tx_disp_pin = event_tx.clone();
-
-    Agent {
-        request_default,
-        request_confirmation: Some(Box::new(move |req: RequestConfirmation| {
-            let adapter = adapter_confirm.clone();
-            let tx = tx_confirm.clone();
-            let reg = reg_confirm.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let (id, rx) = reg.register();
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::ConfirmPasskey {
-                                passkey: req.passkey,
-                            },
-                        },
-                    ))))
-                    .await;
-                let decision = rx.await.unwrap_or(PairingDecision::Reject);
-                reg.remove(id);
-                let _ = tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                match decision {
-                    PairingDecision::Accept => Ok(()),
-                    _ => Err(ReqError::Rejected),
-                }
-            })
-        })),
-        request_authorization: Some(Box::new(move |req: RequestAuthorization| {
-            let adapter = adapter_auth.clone();
-            let tx = tx_auth.clone();
-            let reg = reg_auth.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let (id, rx) = reg.register();
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::Authorize,
-                        },
-                    ))))
-                    .await;
-                let decision = rx.await.unwrap_or(PairingDecision::Reject);
-                reg.remove(id);
-                let _ = tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                match decision {
-                    PairingDecision::Accept => Ok(()),
-                    _ => Err(ReqError::Rejected),
-                }
-            })
-        })),
-        request_pin_code: Some(Box::new(move |req: RequestPinCode| {
-            let adapter = adapter_pin.clone();
-            let tx = tx_pin.clone();
-            let reg = reg_pin.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let (id, rx) = reg.register();
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::RequestPinCode,
-                        },
-                    ))))
-                    .await;
-                let decision = rx.await.unwrap_or(PairingDecision::Reject);
-                reg.remove(id);
-                let _ = tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                match decision {
-                    PairingDecision::PinCode(pin) => Ok(pin),
-                    _ => Err(ReqError::Rejected),
-                }
-            })
-        })),
-        request_passkey: Some(Box::new(move |req: RequestPasskey| {
-            let adapter = adapter_pk.clone();
-            let tx = tx_pk.clone();
-            let reg = reg_pk.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let (id, rx) = reg.register();
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::RequestPasskey,
-                        },
-                    ))))
-                    .await;
-                let decision = rx.await.unwrap_or(PairingDecision::Reject);
-                reg.remove(id);
-                let _ = tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                match decision {
-                    PairingDecision::Passkey(pk) => Ok(pk),
-                    _ => Err(ReqError::Rejected),
-                }
-            })
-        })),
-        display_passkey: Some(Box::new(move |req| {
-            let adapter = adapter_disp_pk.clone();
-            let tx = tx_disp_pk.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id: 0,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::DisplayPasskey {
-                                passkey: req.passkey,
-                                entered: req.entered,
-                            },
-                        },
-                    ))))
-                    .await;
-                let cancel_tx = tx.clone();
-                tokio::spawn(async move {
-                    let _ = req.cancel.await;
-                    let _ = cancel_tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                });
-                ReqResult::Ok(())
-            })
-        })),
-        display_pin_code: Some(Box::new(move |req| {
-            let adapter = adapter_disp_pin.clone();
-            let tx = tx_disp_pin.clone();
-            Box::pin(async move {
-                let device_name = device_display_name(&adapter, req.device).await;
-                let _ = tx
-                    .send(BackendEvent::BtPairingPrompt(Some(Box::new(
-                        PairingRequest {
-                            id: 0,
-                            device_name,
-                            device_address: req.device.to_string(),
-                            kind: PairingPromptKind::DisplayPinCode {
-                                pincode: req.pincode,
-                            },
-                        },
-                    ))))
-                    .await;
-                let cancel_tx = tx.clone();
-                tokio::spawn(async move {
-                    let _ = req.cancel.await;
-                    let _ = cancel_tx.send(BackendEvent::BtPairingPrompt(None)).await;
-                });
-                ReqResult::Ok(())
-            })
-        })),
-        ..Default::default()
-    }
-}
-
-async fn register_pairing_agent(
-    session: &Session,
-    adapter: &Adapter,
-    event_tx: async_channel::Sender<BackendEvent>,
-    registry: PairingRegistry,
-) -> Option<AgentHandle> {
-    let default_agent = build_agent(true, adapter, &event_tx, &registry);
-    match session.register_agent(default_agent).await {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            // CONTEXT: Another desktop agent may hold default; retry non-default registration.
-            tracing::warn!(error = %err, "default BlueZ agent registration failed; retrying non-default");
-            let fallback_agent = build_agent(false, adapter, &event_tx, &registry);
-            match session.register_agent(fallback_agent).await {
-                Ok(handle) => Some(handle),
-                Err(fallback_err) => {
-                    tracing::warn!(error = %fallback_err, "BlueZ agent registration failed");
-                    None
-                }
-            }
-        }
-    }
-}
-
-fn parse_address(address: &str) -> Result<Address, BackendError> {
-    Address::from_str(address)
-        .map_err(|_| BluetoothError::InvalidAddress(address.to_owned()).into())
-}
-
-impl BluetoothAdapter for BluerBluetoothAdapter {
-    async fn snapshot(&self) -> Result<BluetoothSnapshot, BackendError> {
-        let alias = self.adapter.alias().await.unwrap_or_default();
-        let address = self
-            .adapter
-            .address()
+        let props_stream = MessageStream::for_match_rule(props_rule, &self.conn, None)
             .await
-            .map_or_else(|_| String::new(), |a| a.to_string());
-        let powered = self.adapter.is_powered().await.unwrap_or(false);
-        let discoverable = self.adapter.is_discoverable().await.unwrap_or(false);
-        let discovering = self.adapter.is_discovering().await.unwrap_or(false);
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .filter_map(|msg| std::future::ready(msg.ok().map(|_| ())));
 
-        let mut devices = Vec::new();
-        if let Ok(addresses) = self.adapter.device_addresses().await {
-            for addr in addresses {
-                let Ok(device) = self.adapter.device(addr) else {
-                    continue;
-                };
-                // CONTEXT: Transient BLE devices can disappear mid-enumeration.
-                let Ok(dev_alias) = device.alias().await else {
-                    continue;
-                };
-                let name = device.name().await.ok().flatten();
-                let icon = device.icon().await.ok().flatten();
-                let connected = device.is_connected().await.unwrap_or(false);
-                let paired = device.is_paired().await.unwrap_or(false);
-                let trusted = device.is_trusted().await.unwrap_or(false);
-                let battery_percent = device.battery_percentage().await.ok().flatten();
-                devices.push(BluetoothDeviceItem {
-                    address: addr.to_string(),
-                    alias: dev_alias,
-                    name,
-                    icon,
-                    connected,
-                    paired,
-                    trusted,
-                    battery_percent,
-                });
-            }
-        }
-        sort_bluetooth_devices(&mut devices);
+        let om_stream = MessageStream::for_match_rule(om_rule, &self.conn, None)
+            .await
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?
+            .filter_map(|msg| std::future::ready(msg.ok().map(|_| ())));
 
-        Ok(BluetoothSnapshot {
-            adapter: BluetoothAdapterState {
-                present: true,
-                alias,
-                address,
-                powered,
-                discoverable,
-                discovering,
-                scan_remaining_secs: None,
-            },
-            devices,
-            busy_address: None,
-            error: None,
-        })
+        Ok(futures::stream::select(props_stream, om_stream))
+    }
+
+    async fn adapter_proxy(&self) -> Result<Proxy<'_>, BluetoothError> {
+        Proxy::new(
+            &self.conn,
+            BLUEZ_SERVICE,
+            self.adapter_path.as_str(),
+            IFACE_ADAPTER,
+        )
+        .await
+        .map_err(|err| BluetoothError::Operation(err.to_string()))
+    }
+
+    async fn device_proxy(&self, address: &str) -> Result<Proxy<'_>, BluetoothError> {
+        let dev_path = device_object_path(self.adapter_path.as_str(), address)?;
+        Proxy::new(&self.conn, BLUEZ_SERVICE, dev_path, IFACE_DEVICE)
+            .await
+            .map_err(|err| BluetoothError::Operation(err.to_string()))
+    }
+}
+
+impl BluetoothAdapter for BluezBluetoothAdapter {
+    async fn snapshot(&self) -> Result<BluetoothSnapshot, BackendError> {
+        let om = ObjectManagerProxy::new(&self.conn, BLUEZ_SERVICE, BLUEZ_ROOT_PATH)
+            .await
+            .map_err(|err| BluetoothError::Unavailable(err.to_string()))?;
+        let objects = om
+            .get_managed_objects()
+            .await
+            .map_err(|err| BluetoothError::Unavailable(err.to_string()))?;
+        parse_snapshot_from_managed_objects(&objects, &self.adapter_path).map_err(Into::into)
     }
 
     async fn set_powered(&self, powered: bool) -> Result<(), BackendError> {
-        self.adapter
-            .set_powered(powered)
+        let proxy = self.adapter_proxy().await?;
+        proxy
+            .set_property("Powered", powered)
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 
     async fn set_discoverable(&self, discoverable: bool) -> Result<(), BackendError> {
-        self.adapter
-            .set_discoverable(discoverable)
+        let proxy = self.adapter_proxy().await?;
+        proxy
+            .set_property("Discoverable", discoverable)
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 
     async fn start_discovery(&self) -> Result<(), BackendError> {
-        let mut slot = self.discovery_task.lock().await;
-        if let Some(handle) = slot.take() {
-            handle.abort();
+        let mut active = self.discovering.lock().await;
+        let proxy = self.adapter_proxy().await?;
+        match proxy.call::<_, _, ()>("StartDiscovery", &()).await {
+            Ok(()) => {
+                *active = true;
+                Ok(())
+            }
+            Err(err) if is_zbus_error_name(&err, "org.bluez.Error.InProgress") => {
+                *active = true;
+                Ok(())
+            }
+            Err(err) => Err(BluetoothError::Operation(err.to_string()).into()),
         }
-        let mut stream = self
-            .adapter
-            .discover_devices()
-            .await
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
-        let task = tokio::spawn(async move { while stream.next().await.is_some() {} });
-        *slot = Some(task);
-        Ok(())
     }
 
     async fn stop_discovery(&self) -> Result<(), BackendError> {
-        let mut slot = self.discovery_task.lock().await;
-        if let Some(handle) = slot.take() {
-            handle.abort();
+        let mut active = self.discovering.lock().await;
+        if !*active {
+            return Ok(());
         }
-        Ok(())
+        let proxy = self.adapter_proxy().await?;
+        let result = proxy.call::<_, _, ()>("StopDiscovery", &()).await;
+        *active = false;
+        match result {
+            Ok(()) => Ok(()),
+            Err(err)
+                if is_zbus_error_name(&err, "org.bluez.Error.Failed")
+                    && err.to_string().contains("No discovery started") =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(BluetoothError::Operation(err.to_string()).into()),
+        }
     }
 
     async fn connect(&self, address: &str) -> Result<(), BackendError> {
-        let addr = parse_address(address)?;
-        let device = self
-            .adapter
-            .device(addr)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
-        device
-            .connect()
+        let proxy = self.device_proxy(address).await?;
+        proxy
+            .call::<_, _, ()>("Connect", &())
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 
     async fn disconnect(&self, address: &str) -> Result<(), BackendError> {
-        let addr = parse_address(address)?;
-        let device = self
-            .adapter
-            .device(addr)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
-        device
-            .disconnect()
+        let proxy = self.device_proxy(address).await?;
+        proxy
+            .call::<_, _, ()>("Disconnect", &())
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 
     async fn pair_and_connect(&self, address: &str) -> Result<(), BackendError> {
-        let addr = parse_address(address)?;
-        let device = self
-            .adapter
-            .device(addr)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
-        if !device.is_paired().await.unwrap_or(false) {
-            device
-                .pair()
+        let proxy = self.device_proxy(address).await?;
+        if !proxy.get_property::<bool>("Paired").await.unwrap_or(false) {
+            proxy
+                .call::<_, _, ()>("Pair", &())
                 .await
                 .map_err(|err| BluetoothError::Operation(err.to_string()))?;
         }
-        let _ = device.set_trusted(true).await;
-        device
-            .connect()
+        let _ = proxy.set_property("Trusted", true).await;
+        proxy
+            .call::<_, _, ()>("Connect", &())
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 
     async fn remove(&self, address: &str) -> Result<(), BackendError> {
-        let addr = parse_address(address)?;
-        self.adapter
-            .remove_device(addr)
+        let dev_path = device_object_path(self.adapter_path.as_str(), address)?;
+        let proxy = self.adapter_proxy().await?;
+        proxy
+            .call::<_, _, ()>("RemoveDevice", &(dev_path.as_ref(),))
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
 }
+
+// ---------------------------------------------------------------------------
+// Bluetooth Service Orchestrator
+// ---------------------------------------------------------------------------
 
 /// Orchestrator managing Bluetooth commands, 20s discovery auto-stop, and pairing replies.
 pub struct BluetoothService<T: BluetoothAdapter> {
@@ -722,7 +995,7 @@ pub async fn run_bluetooth_worker(
 ) {
     let registry = PairingRegistry::default();
     let adapter =
-        match BluerBluetoothAdapter::connect_system(event_tx.clone(), registry.clone()).await {
+        match BluezBluetoothAdapter::connect_system(event_tx.clone(), registry.clone()).await {
             Ok(adapter) => Arc::new(adapter),
             Err(err) => {
                 let snap = BluetoothSnapshot {
@@ -740,7 +1013,7 @@ pub async fn run_bluetooth_worker(
                                 registry.reply(id, decision);
                                 continue;
                             }
-                            if let Ok(reconnected) = BluerBluetoothAdapter::connect_system(
+                            if let Ok(reconnected) = BluezBluetoothAdapter::connect_system(
                                 event_tx.clone(),
                                 registry.clone(),
                             ).await {
@@ -769,7 +1042,7 @@ pub async fn run_bluetooth_worker(
 }
 
 async fn run_connected_bt_loop(
-    adapter: Arc<BluerBluetoothAdapter>,
+    adapter: Arc<BluezBluetoothAdapter>,
     registry: PairingRegistry,
     mut cmd_rx: mpsc::UnboundedReceiver<BluetoothCommand>,
     event_tx: async_channel::Sender<BackendEvent>,
@@ -778,7 +1051,7 @@ async fn run_connected_bt_loop(
     let mut service = BluetoothService::new(Arc::clone(&adapter), event_tx, registry.clone());
     service.refresh(None).await;
 
-    let mut bt_events = adapter.adapter().events().await.ok();
+    let mut bt_events = adapter.events().await.ok();
     let mut scan_tick = tokio::time::interval(Duration::from_secs(1));
     scan_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -822,6 +1095,170 @@ async fn run_connected_bt_loop(
 
 #[cfg(test)]
 mod tests {
+    mod bluez_helpers {
+        use std::collections::HashMap;
+
+        use zbus::fdo::ManagedObjects;
+        use zbus::names::OwnedInterfaceName;
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str};
+
+        use crate::backend::bluetooth::{
+            IFACE_ADAPTER, IFACE_BATTERY, IFACE_DEVICE, device_object_path, mac_from_device_path,
+            normalize_mac_address, parse_snapshot_from_managed_objects,
+            select_default_adapter_path,
+        };
+
+        fn obj_path(path: &str) -> OwnedObjectPath {
+            let parsed = OwnedObjectPath::try_from(path);
+            assert!(parsed.is_ok(), "invalid test object path: {path}");
+            parsed.unwrap_or_default()
+        }
+
+        fn iface_name(name: &str) -> OwnedInterfaceName {
+            let parsed = OwnedInterfaceName::try_from(name);
+            assert!(parsed.is_ok(), "invalid test interface name: {name}");
+            parsed.unwrap_or_else(|_| {
+                OwnedInterfaceName::from(zbus::names::InterfaceName::from_static_str_unchecked(
+                    "org.example.Invalid",
+                ))
+            })
+        }
+
+        fn str_val(s: &str) -> OwnedValue {
+            OwnedValue::from(Str::from(s.to_owned()))
+        }
+
+        #[test]
+        fn normalizes_and_validates_mac_addresses() {
+            assert_eq!(
+                normalize_mac_address("aa:bb:cc:dd:ee:ff").ok().as_deref(),
+                Some("AA:BB:CC:DD:EE:FF")
+            );
+            assert_eq!(
+                normalize_mac_address(" 01:23:45:67:89:ab ").ok().as_deref(),
+                Some("01:23:45:67:89:AB")
+            );
+            assert!(normalize_mac_address("AA:BB:CC:DD:EE").is_err());
+            assert!(normalize_mac_address("ZZ:BB:CC:DD:EE:FF").is_err());
+            assert!(normalize_mac_address("AA-BB-CC-DD-EE-FF").is_err());
+        }
+
+        #[test]
+        fn builds_and_parses_device_object_paths() {
+            let path = device_object_path("/org/bluez/hci0", "aa:bb:cc:dd:ee:ff");
+            assert_eq!(
+                path.as_ref().ok().map(|p| p.as_str()),
+                Some("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF")
+            );
+            assert_eq!(
+                mac_from_device_path("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF").as_deref(),
+                Some("AA:BB:CC:DD:EE:FF")
+            );
+            assert_eq!(mac_from_device_path("/org/bluez/hci0"), None);
+            assert_eq!(mac_from_device_path("/org/bluez/hci0/dev_INVALID"), None);
+        }
+
+        #[test]
+        fn selects_hci0_or_lexicographically_first_adapter() {
+            let mut empty = ManagedObjects::new();
+            assert_eq!(select_default_adapter_path(&empty), None);
+
+            let mut adapter_map = HashMap::new();
+            adapter_map.insert(iface_name(IFACE_ADAPTER), HashMap::new());
+            empty.insert(obj_path("/org/bluez/hci2"), adapter_map.clone());
+            empty.insert(obj_path("/org/bluez/hci1"), adapter_map.clone());
+            assert_eq!(
+                select_default_adapter_path(&empty)
+                    .as_ref()
+                    .map(|p| p.as_str()),
+                Some("/org/bluez/hci1")
+            );
+
+            empty.insert(obj_path("/org/bluez/hci0"), adapter_map);
+            assert_eq!(
+                select_default_adapter_path(&empty)
+                    .as_ref()
+                    .map(|p| p.as_str()),
+                Some("/org/bluez/hci0")
+            );
+        }
+
+        #[test]
+        fn parses_snapshot_with_battery_and_ignores_nested_objects() {
+            let mut objects = ManagedObjects::new();
+
+            let mut hci0_props = HashMap::new();
+            hci0_props.insert("Alias".to_owned(), str_val("Laptop"));
+            hci0_props.insert("Address".to_owned(), str_val("11:22:33:44:55:66"));
+            hci0_props.insert("Powered".to_owned(), OwnedValue::from(true));
+            hci0_props.insert("Discoverable".to_owned(), OwnedValue::from(false));
+            hci0_props.insert("Discovering".to_owned(), OwnedValue::from(true));
+            let mut hci0_ifaces = HashMap::new();
+            hci0_ifaces.insert(iface_name(IFACE_ADAPTER), hci0_props);
+            objects.insert(obj_path("/org/bluez/hci0"), hci0_ifaces);
+
+            let mut dev_props = HashMap::new();
+            dev_props.insert("Address".to_owned(), str_val("AA:BB:CC:DD:EE:FF"));
+            dev_props.insert("Alias".to_owned(), str_val("Headphones"));
+            dev_props.insert("Name".to_owned(), str_val("WH-1000XM5"));
+            dev_props.insert("Icon".to_owned(), str_val("audio-headset"));
+            dev_props.insert("Connected".to_owned(), OwnedValue::from(true));
+            dev_props.insert("Paired".to_owned(), OwnedValue::from(true));
+            dev_props.insert("Trusted".to_owned(), OwnedValue::from(true));
+            let mut bat_props = HashMap::new();
+            bat_props.insert("Percentage".to_owned(), OwnedValue::from(85u8));
+            let mut dev_ifaces = HashMap::new();
+            dev_ifaces.insert(iface_name(IFACE_DEVICE), dev_props);
+            dev_ifaces.insert(iface_name(IFACE_BATTERY), bat_props);
+            objects.insert(
+                obj_path("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"),
+                dev_ifaces,
+            );
+
+            // Nested GATT child object should be ignored.
+            let mut gatt_ifaces = HashMap::new();
+            let mut gatt_props = HashMap::new();
+            gatt_props.insert("Alias".to_owned(), str_val("GattChild"));
+            gatt_ifaces.insert(iface_name(IFACE_DEVICE), gatt_props);
+            objects.insert(
+                obj_path("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/service0001"),
+                gatt_ifaces,
+            );
+
+            // Device on another adapter should be ignored.
+            let mut other_ifaces = HashMap::new();
+            let mut other_props = HashMap::new();
+            other_props.insert("Alias".to_owned(), str_val("OtherAdapterDev"));
+            other_props.insert("Address".to_owned(), str_val("00:11:22:33:44:55"));
+            other_ifaces.insert(iface_name(IFACE_DEVICE), other_props);
+            objects.insert(
+                obj_path("/org/bluez/hci1/dev_00_11_22_33_44_55"),
+                other_ifaces,
+            );
+
+            let snap = parse_snapshot_from_managed_objects(&objects, &obj_path("/org/bluez/hci0"));
+            assert!(snap.is_ok());
+            if let Ok(snap) = snap {
+                assert!(snap.adapter.present);
+                assert_eq!(snap.adapter.alias, "Laptop");
+                assert_eq!(snap.adapter.address, "11:22:33:44:55:66");
+                assert!(snap.adapter.powered);
+                assert!(!snap.adapter.discoverable);
+                assert!(snap.adapter.discovering);
+                assert_eq!(snap.devices.len(), 1);
+                let dev = &snap.devices[0];
+                assert_eq!(dev.address, "AA:BB:CC:DD:EE:FF");
+                assert_eq!(dev.alias, "Headphones");
+                assert_eq!(dev.name.as_deref(), Some("WH-1000XM5"));
+                assert_eq!(dev.icon.as_deref(), Some("audio-headset"));
+                assert!(dev.connected);
+                assert!(dev.paired);
+                assert!(dev.trusted);
+                assert_eq!(dev.battery_percent, Some(85));
+            }
+        }
+    }
+
     mod bluetooth_service {
         use std::sync::{Arc, Mutex};
 

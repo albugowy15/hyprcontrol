@@ -45,7 +45,7 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 - **OS / Display Server**: Linux (`x86_64`), Wayland (Hyprland recommended).
 - **Runtime Daemons**: `NetworkManager`, `BlueZ` (`bluetoothd`), `UPower`.
 - **Optional Runtime Tools**: `asusctl` (`asusd`) or `power-profiles-daemon` for performance profiles; `nm-connection-editor` for editing Wi-Fi connections.
-- **Runtime Libraries**: `wayland`, `libxkbcommon`, `libdbus-1`, `fontconfig`, `freetype`.
+- **Runtime Libraries**: `wayland`, `libxkbcommon`, `fontconfig`, `freetype`.
 - **Font**: `JetBrainsMono Nerd Font` (recommended).
 
 ## Installation
@@ -86,10 +86,10 @@ Install build dependencies first:
 
 ```sh
 # Arch Linux
-sudo pacman -S pkgconf dbus libxkbcommon wayland fontconfig freetype2
+sudo pacman -S pkgconf libxkbcommon wayland fontconfig freetype2
 
 # Debian / Ubuntu
-sudo apt-get install pkg-config libdbus-1-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev
+sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev
 ```
 
 Then build and install with Cargo (Rust 2024 edition):
