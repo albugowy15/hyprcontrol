@@ -211,6 +211,38 @@ pub struct BluetoothAdapterState {
     pub scan_remaining_secs: Option<u8>,
 }
 
+/// Single audio profile reported by `WirePlumber` (`wpctl get-profile`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BluetoothAudioProfile {
+    /// `WirePlumber` profile index passed to `wpctl set-profile`.
+    pub index: u32,
+    /// Human-readable profile description (e.g. `"High Fidelity Playback (A2DP Sink, codec AAC)"`).
+    pub description: String,
+    /// Whether this profile is currently active (`*` marker).
+    pub active: bool,
+    /// Whether this profile can be selected (`true` for `[available]` or `[unknown]`).
+    pub available: bool,
+    /// `WirePlumber` profile priority (`prio=<N>`).
+    pub priority: u32,
+}
+
+/// `PipeWire`/`WirePlumber` audio profile state for a connected Bluetooth device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BluetoothAudioState {
+    /// `WirePlumber` audio device ID.
+    pub device_id: u32,
+    /// Sorted selectable audio profiles for this device.
+    pub profiles: Vec<BluetoothAudioProfile>,
+}
+
+impl BluetoothAudioState {
+    /// Returns the currently active audio profile, if one is marked active.
+    #[must_use]
+    pub fn active_profile(&self) -> Option<&BluetoothAudioProfile> {
+        self.profiles.iter().find(|profile| profile.active)
+    }
+}
+
 /// Single Bluetooth device entry reported by `BlueZ`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothDeviceItem {
@@ -230,6 +262,8 @@ pub struct BluetoothDeviceItem {
     pub trusted: bool,
     /// Battery percentage when reported by `BlueZ`.
     pub battery_percent: Option<u8>,
+    /// `PipeWire`/`WirePlumber` audio profile state when exposed for this device.
+    pub audio: Option<BluetoothAudioState>,
 }
 
 impl BluetoothDeviceItem {
@@ -346,6 +380,148 @@ pub fn filter_bluetooth_devices(
     devices.iter().filter(move |device| {
         show_unnamed || device.connected || device.paired || !device.is_unnamed()
     })
+}
+
+/// Parses `wpctl list audio devices` output into `(device_id, mac_address)` pairs
+/// for Bluetooth (`bluez_card.*`) audio devices.
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::parse_wpctl_bluetooth_devices;
+///
+/// let output = "86\talsa_card.pci-0000\taudio/device\n114\tbluez_card.24_01_6f_a1_9c_b6\taudio/device\n";
+/// assert_eq!(
+///     parse_wpctl_bluetooth_devices(output),
+///     vec![(114, "24:01:6F:A1:9C:B6".to_owned())]
+/// );
+/// ```
+#[must_use]
+pub fn parse_wpctl_bluetooth_devices(output: &str) -> Vec<(u32, String)> {
+    let mut devices = Vec::new();
+    for line in output.lines() {
+        let mut tokens = line.split_whitespace();
+        let (Some(id_tok), Some(name_tok)) = (tokens.next(), tokens.next()) else {
+            continue;
+        };
+        let Ok(device_id) = id_tok.parse::<u32>() else {
+            continue;
+        };
+        let Some(rest) = name_tok.strip_prefix("bluez_card.") else {
+            continue;
+        };
+        let raw_mac = rest.split('.').next().unwrap_or(rest);
+        let octets: Vec<&str> = raw_mac.split('_').collect();
+        if octets.len() != 6
+            || !octets
+                .iter()
+                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        let mut mac = String::with_capacity(17);
+        for (idx, part) in octets.iter().enumerate() {
+            if idx > 0 {
+                mac.push(':');
+            }
+            mac.push_str(&part.to_ascii_uppercase());
+        }
+        devices.push((device_id, mac));
+    }
+    devices
+}
+
+/// Parses `wpctl get-profile <ID>` output into structured [`BluetoothAudioProfile`] entries.
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::parse_wpctl_profiles;
+///
+/// let output = "\
+/// Profiles for device 114 (Headphones):
+///    0  Off [available]  prio=0
+///  * 131076  High Fidelity Playback (A2DP Sink, codec AAC) [available]  prio=133
+///    2  HDMI 2 [unavailable]  prio=5700
+///    13  Pro Audio [unknown]  prio=1
+/// ";
+/// let profiles = parse_wpctl_profiles(output);
+/// assert_eq!(profiles.len(), 4);
+/// assert!(profiles[1].active);
+/// assert_eq!(profiles[1].index, 131076);
+/// assert_eq!(profiles[1].priority, 133);
+/// assert!(!profiles[2].available);
+/// assert!(profiles[3].available);
+/// ```
+#[must_use]
+pub fn parse_wpctl_profiles(output: &str) -> Vec<BluetoothAudioProfile> {
+    let mut profiles = Vec::new();
+    for raw_line in output.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let active = if let Some(rest) = line.strip_prefix('*') {
+            line = rest.trim_start();
+            true
+        } else {
+            false
+        };
+
+        let Some(split_pos) = line.find(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(index) = line[..split_pos].parse::<u32>() else {
+            continue;
+        };
+        let mut body = line[split_pos..].trim();
+
+        let mut priority = 0;
+        if let Some((before_prio, prio_part)) = body.rsplit_once("prio=")
+            && let Ok(parsed_prio) = prio_part.trim().parse::<u32>()
+        {
+            priority = parsed_prio;
+            body = before_prio.trim_end();
+        }
+
+        let mut available = true;
+        if let Some(open_idx) = body.rfind('[')
+            && body.ends_with(']')
+        {
+            let tag = body[open_idx + 1..body.len() - 1].trim();
+            if matches!(tag, "available" | "unavailable" | "unknown") {
+                available = tag != "unavailable";
+                body = body[..open_idx].trim_end();
+            }
+        }
+
+        if body.is_empty() {
+            continue;
+        }
+
+        profiles.push(BluetoothAudioProfile {
+            index,
+            description: body.to_owned(),
+            active,
+            available,
+            priority,
+        });
+    }
+    profiles
+}
+
+/// Sorts Bluetooth audio profiles: available first, non-Off before Off,
+/// then highest priority first, breaking ties by ascending index.
+pub fn sort_bluetooth_audio_profiles(profiles: &mut [BluetoothAudioProfile]) {
+    profiles.sort_by(|a, b| {
+        let a_is_off = a.index == 0 || a.description.eq_ignore_ascii_case("off");
+        let b_is_off = b.index == 0 || b.description.eq_ignore_ascii_case("off");
+        b.available
+            .cmp(&a.available)
+            .then_with(|| a_is_off.cmp(&b_is_off))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| a.index.cmp(&b.index))
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +876,15 @@ pub enum BackendCommand {
         /// User decision for the prompt.
         decision: PairingDecision,
     },
+    /// Force an immediate Bluetooth and audio profile refresh.
+    BtRefresh,
+    /// Switch the `WirePlumber` audio profile for a connected Bluetooth device.
+    BtSetAudioProfile {
+        /// Device MAC address.
+        address: String,
+        /// `WirePlumber` profile index passed to `wpctl set-profile`.
+        profile_index: u32,
+    },
     /// Force an immediate battery and power profile refresh.
     BatteryRefresh,
     /// Switch the active system power profile.
@@ -812,7 +997,9 @@ mod tests {
 
     mod bluetooth_models {
         use crate::models::{
-            BluetoothDeviceItem, filter_bluetooth_devices, sort_bluetooth_devices,
+            BluetoothAudioProfile, BluetoothAudioState, BluetoothDeviceItem,
+            filter_bluetooth_devices, parse_wpctl_bluetooth_devices, parse_wpctl_profiles,
+            sort_bluetooth_audio_profiles, sort_bluetooth_devices,
         };
 
         fn dev(
@@ -831,6 +1018,7 @@ mod tests {
                 paired,
                 trusted: paired,
                 battery_percent: None,
+                audio: None,
             }
         }
 
@@ -883,6 +1071,90 @@ mod tests {
             assert_eq!(hidden, vec!["AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03"]);
 
             assert_eq!(filter_bluetooth_devices(&list, true).count(), 3);
+        }
+
+        #[test]
+        fn parses_wpctl_bluetooth_devices_filtering_non_bluez_and_invalid_macs() {
+            let output = "\
+86\talsa_card.pci-0000_00_1f.3\taudio/device
+114\tbluez_card.24_01_6f_a1_9c_b6\taudio/device
+115\tbluez_card.24_01_6F_A1_9C_B7.1\taudio/device
+116\tbluez_card.invalid_mac\taudio/device
+notnum\tbluez_card.AA_BB_CC_DD_EE_FF\taudio/device
+";
+            assert_eq!(
+                parse_wpctl_bluetooth_devices(output),
+                vec![
+                    (114, "24:01:6F:A1:9C:B6".to_owned()),
+                    (115, "24:01:6F:A1:9C:B7".to_owned()),
+                ]
+            );
+        }
+
+        #[test]
+        fn parses_wpctl_profiles_handling_active_unavailable_and_unknown_tags() {
+            let output = "\
+Profiles for device 114 (HUAWEI FreeBuds SE 5 MAX):
+   0  Off [available]  prio=0
+   131073  High Fidelity Playback (A2DP Sink, codec SBC) [available]  prio=132
+ * 131076  High Fidelity Playback (A2DP Sink, codec AAC) [available]  prio=133
+   2  Digital Stereo (HDMI 2) Output [unavailable]  prio=5700
+   13  Pro Audio [unknown]  prio=1
+";
+            let profiles = parse_wpctl_profiles(output);
+            assert_eq!(profiles.len(), 5);
+            assert_eq!(profiles[0].index, 0);
+            assert_eq!(profiles[0].description, "Off");
+            assert!(profiles[0].available);
+            assert!(!profiles[0].active);
+            assert_eq!(profiles[2].index, 131_076);
+            assert!(profiles[2].active);
+            assert_eq!(profiles[2].priority, 133);
+            assert!(!profiles[3].available);
+            assert!(profiles[4].available);
+        }
+
+        #[test]
+        fn sorts_audio_profiles_available_non_off_priority_desc_then_index() {
+            let mut profiles = vec![
+                BluetoothAudioProfile {
+                    index: 0,
+                    description: "Off".to_owned(),
+                    active: false,
+                    available: true,
+                    priority: 0,
+                },
+                BluetoothAudioProfile {
+                    index: 2,
+                    description: "Unavailable HiFi".to_owned(),
+                    active: false,
+                    available: false,
+                    priority: 999,
+                },
+                BluetoothAudioProfile {
+                    index: 196_865,
+                    description: "HSP/HFP MSBC".to_owned(),
+                    active: false,
+                    available: true,
+                    priority: 6,
+                },
+                BluetoothAudioProfile {
+                    index: 131_076,
+                    description: "A2DP AAC".to_owned(),
+                    active: true,
+                    available: true,
+                    priority: 133,
+                },
+            ];
+            sort_bluetooth_audio_profiles(&mut profiles);
+            let ordered: Vec<u32> = profiles.iter().map(|p| p.index).collect();
+            assert_eq!(ordered, vec![131_076, 196_865, 0, 2]);
+
+            let state = BluetoothAudioState {
+                device_id: 114,
+                profiles,
+            };
+            assert_eq!(state.active_profile().map(|p| p.index), Some(131_076));
         }
     }
 

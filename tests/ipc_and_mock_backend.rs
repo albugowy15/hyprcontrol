@@ -57,6 +57,12 @@ async fn mock_backend_client_records_commands_and_pushes_events() {
     assert!(client.scan_wifi().is_ok());
     assert!(client.set_wifi_enabled(false).is_ok());
     assert!(client.set_bt_powered(true).is_ok());
+    assert!(client.bt_refresh().is_ok());
+    assert!(
+        client
+            .bt_set_audio_profile("24:01:6F:A1:9C:B6".to_owned(), 131_076)
+            .is_ok()
+    );
     assert!(client.set_power_profile("Performance".to_owned()).is_ok());
 
     assert_eq!(
@@ -65,6 +71,11 @@ async fn mock_backend_client_records_commands_and_pushes_events() {
             BackendCommand::WifiScan,
             BackendCommand::WifiSetEnabled(false),
             BackendCommand::BtSetPowered(true),
+            BackendCommand::BtRefresh,
+            BackendCommand::BtSetAudioProfile {
+                address: "24:01:6F:A1:9C:B6".to_owned(),
+                profile_index: 131_076,
+            },
             BackendCommand::PowerProfileSet("Performance".to_owned()),
         ]
     );

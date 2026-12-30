@@ -1,5 +1,6 @@
 //! Error hierarchy, trait boundaries, and mock client for the backend layer.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -7,8 +8,8 @@ use thiserror::Error;
 
 use crate::ipc::IpcError;
 use crate::models::{
-    BackendCommand, BackendEvent, BatteryMetrics, BluetoothSnapshot, PairingDecision,
-    PowerProfileBackendKind, PowerProfileState, WifiSnapshot,
+    BackendCommand, BackendEvent, BatteryMetrics, BluetoothAudioState, BluetoothSnapshot,
+    PairingDecision, PowerProfileBackendKind, PowerProfileState, WifiSnapshot,
 };
 
 /// Errors produced by the Wi-Fi backend adapter or service.
@@ -208,6 +209,31 @@ pub trait BackendClient: Send + Sync + 'static {
         self.send(BackendCommand::BtPairingReply { id, decision })
     }
 
+    /// Requests an immediate Bluetooth and audio profile refresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn bt_refresh(&self) -> Result<(), BackendError> {
+        self.send(BackendCommand::BtRefresh)
+    }
+
+    /// Switches the `WirePlumber` audio profile for a connected Bluetooth device.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn bt_set_audio_profile(
+        &self,
+        address: String,
+        profile_index: u32,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::BtSetAudioProfile {
+            address,
+            profile_index,
+        })
+    }
+
     /// Requests an immediate battery and power profile refresh.
     ///
     /// # Errors
@@ -290,6 +316,21 @@ pub trait BluetoothAdapter: Send + Sync {
 
     /// Removes a device from the adapter.
     fn remove(&self, address: &str) -> impl Future<Output = Result<(), BackendError>> + Send;
+}
+
+/// Low-level Bluetooth audio profile provider abstracted for testability.
+pub trait BluetoothAudioProfileProvider: Send + Sync {
+    /// Lists `WirePlumber` audio profiles keyed by uppercase Bluetooth MAC address.
+    fn list_device_profiles(
+        &self,
+    ) -> impl Future<Output = Result<HashMap<String, BluetoothAudioState>, BackendError>> + Send;
+
+    /// Switches the active profile for `WirePlumber` `device_id` to `profile_index`.
+    fn set_profile(
+        &self,
+        device_id: u32,
+        profile_index: u32,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
 }
 
 /// Low-level battery telemetry reader abstracted for testability.

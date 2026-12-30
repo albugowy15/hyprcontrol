@@ -3,20 +3,22 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    Anchor, AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Subscription, Window, anchored, deferred, div, point, px,
 };
 
 use crate::backend::traits::BackendClient;
 use crate::models::{
-    BluetoothDeviceItem, BluetoothSnapshot, PairingDecision, PairingPromptKind, PairingRequest,
-    filter_bluetooth_devices,
+    BluetoothAudioProfile, BluetoothDeviceItem, BluetoothSnapshot, PairingDecision,
+    PairingPromptKind, PairingRequest, filter_bluetooth_devices,
 };
-use crate::ui::assets::{ICON_BLUETOOTH, bluetooth_device_icon, icon_svg};
+use crate::ui::assets::{
+    ICON_BLUETOOTH, ICON_CLOSE, ICON_HEADPHONES, ICON_TRASH, bluetooth_device_icon, icon_svg,
+};
 use crate::ui::components::{
     BadgeTone, ButtonVariant, ButtonWidth, ErrorToastEvent, ToggleState, action_button, badge,
-    confirm_danger_modal, empty_state, modal_scrim, section_header, toggle_switch,
+    confirm_danger_modal, empty_state, modal_scrim, section_header, split_button, toggle_switch,
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme;
@@ -32,8 +34,11 @@ pub struct BluetoothView<B: BackendClient> {
     backend: Arc<B>,
     snapshot: BluetoothSnapshot,
     show_unnamed: bool,
+    open_menu_address: Option<String>,
     pairing_request: Option<PairingRequest>,
     confirm_remove: Option<ConfirmRemoveDevice>,
+    audio_profile_device_address: Option<String>,
+    switching_profile_index: Option<u32>,
     pairing_input: Entity<TextInput>,
     _input_sub: Subscription,
 }
@@ -59,8 +64,11 @@ impl<B: BackendClient> BluetoothView<B> {
             backend,
             snapshot: BluetoothSnapshot::default(),
             show_unnamed: false,
+            open_menu_address: None,
             pairing_request: None,
             confirm_remove: None,
+            audio_profile_device_address: None,
+            switching_profile_index: None,
             pairing_input,
             _input_sub: input_sub,
         }
@@ -69,6 +77,30 @@ impl<B: BackendClient> BluetoothView<B> {
     /// Replaces the displayed Bluetooth snapshot.
     pub fn apply_snapshot(&mut self, snapshot: BluetoothSnapshot, cx: &mut Context<Self>) {
         self.snapshot = snapshot;
+        if self.snapshot.busy_address.is_none() {
+            self.switching_profile_index = None;
+        }
+        if let Some(addr) = self.open_menu_address.as_deref() {
+            let still_connected = self
+                .snapshot
+                .devices
+                .iter()
+                .any(|d| d.address == addr && d.connected);
+            if !still_connected {
+                self.open_menu_address = None;
+            }
+        }
+        if let Some(addr) = self.audio_profile_device_address.as_deref() {
+            let still_available = self
+                .snapshot
+                .devices
+                .iter()
+                .any(|d| d.address == addr && d.connected && d.audio.is_some());
+            if !still_available {
+                self.audio_profile_device_address = None;
+                self.switching_profile_index = None;
+            }
+        }
         cx.notify();
     }
 
@@ -100,29 +132,50 @@ impl<B: BackendClient> BluetoothView<B> {
         cx.notify();
     }
 
-    /// Returns `true` if a pairing modal or remove confirmation dialog is currently displayed.
+    /// Returns `true` if a pairing modal, audio profile modal, remove confirmation dialog, or row dropdown is currently displayed.
     #[must_use]
     pub fn has_open_overlay(&self) -> bool {
-        self.pairing_request.is_some() || self.confirm_remove.is_some()
+        self.pairing_request.is_some()
+            || self.audio_profile_device_address.is_some()
+            || self.confirm_remove.is_some()
+            || self.open_menu_address.is_some()
     }
 
-    /// Dismisses the remove confirmation dialog or rejects the active pairing modal.
+    /// Dismisses the topmost open modal or row dropdown menu.
     pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
         if self.confirm_remove.is_some() {
             self.confirm_remove = None;
             cx.notify();
+        } else if self.audio_profile_device_address.is_some() {
+            self.audio_profile_device_address = None;
+            self.switching_profile_index = None;
+            cx.notify();
         } else if self.pairing_request.is_some() {
             self.reject_pairing(cx);
+        } else if self.open_menu_address.is_some() {
+            self.open_menu_address = None;
+            cx.notify();
         }
     }
 
-    /// Starts Bluetooth discovery scan (bound to `Ctrl+R`).
-    pub fn trigger_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.snapshot.adapter.powered
-            && !self.snapshot.adapter.discovering
-            && let Err(err) = self.backend.set_bt_scanning(true)
-        {
+    /// Refreshes Bluetooth state and `WirePlumber` audio profiles without starting a discovery scan.
+    pub fn trigger_audio_refresh(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.backend.bt_refresh() {
             cx.emit(ErrorToastEvent(err.to_string()));
+        }
+    }
+
+    /// Refreshes Bluetooth audio profiles and starts discovery scan (bound to `Ctrl+R`).
+    pub fn trigger_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.snapshot.adapter.powered {
+            if let Err(err) = self.backend.bt_refresh() {
+                cx.emit(ErrorToastEvent(err.to_string()));
+            }
+            if !self.snapshot.adapter.discovering
+                && let Err(err) = self.backend.set_bt_scanning(true)
+            {
+                cx.emit(ErrorToastEvent(err.to_string()));
+            }
         }
     }
 
@@ -327,6 +380,143 @@ impl<B: BackendClient> BluetoothView<B> {
 
     #[expect(
         clippy::too_many_lines,
+        reason = "connected device split button keeps Disconnect action and anchored dropdown cohesive"
+    )]
+    fn render_connected_actions(
+        &self,
+        group: &'static str,
+        index: usize,
+        dev: &BluetoothDeviceItem,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let addr_disc = dev.address.clone();
+        let addr_menu = dev.address.clone();
+        let addr_remove = dev.address.clone();
+        let name_remove = dev.display_name().to_owned();
+        let has_audio = dev.audio.is_some();
+        let menu_open = self.open_menu_address.as_deref() == Some(dev.address.as_str());
+
+        let mut trigger_wrap = div().relative().flex_shrink_0().child(split_button(
+            SharedString::from(format!("bt-disc-{group}-{index}")),
+            SharedString::from(format!("bt-more-{group}-{index}")),
+            if busy { "…" } else { "Disconnect" },
+            ButtonVariant::Danger,
+            busy,
+            cx.listener(move |this, _evt, _window, cx| {
+                this.open_menu_address = None;
+                if let Err(err) = this.backend.bt_disconnect(addr_disc.clone()) {
+                    cx.emit(ErrorToastEvent(err.to_string()));
+                }
+            }),
+            cx.listener(move |this, _evt, _window, cx| {
+                cx.stop_propagation();
+                if this.open_menu_address.as_deref() == Some(addr_menu.as_str()) {
+                    this.open_menu_address = None;
+                } else {
+                    this.open_menu_address = Some(addr_menu.clone());
+                }
+                cx.notify();
+            }),
+        ));
+
+        if menu_open {
+            let mut menu = div()
+                .id(SharedString::from(format!(
+                    "bt-row-dropdown-{group}-{index}"
+                )))
+                .occlude()
+                .w(px(156.0))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
+                .shadow_md()
+                .rounded_none()
+                .flex()
+                .flex_col()
+                .on_mouse_down_out(cx.listener(|this, _evt, _window, cx| {
+                    this.open_menu_address = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }));
+
+            if has_audio {
+                let addr_profile = dev.address.clone();
+                menu = menu
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "bt-menu-profile-{group}-{index}"
+                            )))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .text_size(px(10.0))
+                            .text_color(theme::fg())
+                            .on_click(cx.listener(move |this, _evt, _window, cx| {
+                                this.open_menu_address = None;
+                                this.audio_profile_device_address = Some(addr_profile.clone());
+                                if let Err(err) = this.backend.bt_refresh() {
+                                    cx.emit(ErrorToastEvent(err.to_string()));
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon_svg(ICON_HEADPHONES, 12.0, theme::fg_muted()))
+                            .child("Change Profile"),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(theme::border()));
+            }
+
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "bt-menu-remove-{group}-{index}"
+                    )))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::danger())
+                    .on_click(cx.listener(move |this, _evt, _window, cx| {
+                        this.open_menu_address = None;
+                        this.confirm_remove = Some(ConfirmRemoveDevice {
+                            name: name_remove.clone(),
+                            address: addr_remove.clone(),
+                        });
+                        cx.notify();
+                    }))
+                    .child(icon_svg(ICON_TRASH, 12.0, theme::danger()))
+                    .child("Remove"),
+            );
+
+            trigger_wrap = trigger_wrap.child(
+                div().absolute().right_0().bottom_0().size_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.0), px(4.0)))
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(menu),
+                    )
+                    .with_priority(1),
+                ),
+            );
+        }
+
+        trigger_wrap.into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
         reason = "GPUI device row builder keeps status tint, battery badge, and action variants together"
     )]
     fn render_device_row(
@@ -356,8 +546,7 @@ impl<B: BackendClient> BluetoothView<B> {
             (theme::surface(), theme::border(), theme::fg_muted())
         };
 
-        let mut left = div()
-            .flex_1()
+        let mut title_row = div()
             .min_w_0()
             .flex()
             .flex_row()
@@ -379,38 +568,34 @@ impl<B: BackendClient> BluetoothView<B> {
             );
 
         if let Some(pct) = dev.battery_percent {
-            left = left.child(badge(format!("{pct}%"), BadgeTone::Accent));
+            title_row = title_row.child(badge(format!("{pct}%"), BadgeTone::Accent));
+        }
+
+        let mut left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(title_row);
+
+        if dev.connected
+            && let Some(active_profile) = dev.audio.as_ref().and_then(|a| a.active_profile())
+        {
+            left = left.child(
+                div()
+                    .min_w_0()
+                    .pl(px(22.0))
+                    .text_size(px(9.0))
+                    .text_color(theme::fg_muted())
+                    .truncate()
+                    .child(active_profile.description.clone()),
+            );
         }
 
         let mut actions = div().flex().flex_row().items_center().gap(px(6.0));
         if dev.connected {
-            actions = actions
-                .child(action_button(
-                    SharedString::from(format!("bt-disc-{group}-{index}")),
-                    if busy { "…" } else { "Disconnect" },
-                    ButtonVariant::Secondary,
-                    ButtonWidth::Auto,
-                    busy,
-                    cx.listener(move |this, _evt, _window, cx| {
-                        if let Err(err) = this.backend.bt_disconnect(addr_primary.clone()) {
-                            cx.emit(ErrorToastEvent(err.to_string()));
-                        }
-                    }),
-                ))
-                .child(action_button(
-                    SharedString::from(format!("bt-rm-{group}-{index}")),
-                    "Remove",
-                    ButtonVariant::Danger,
-                    ButtonWidth::Auto,
-                    busy,
-                    cx.listener(move |this, _evt, _window, cx| {
-                        this.confirm_remove = Some(ConfirmRemoveDevice {
-                            name: name_remove.clone(),
-                            address: addr_remove.clone(),
-                        });
-                        cx.notify();
-                    }),
-                ));
+            actions = actions.child(self.render_connected_actions(group, index, dev, busy, cx));
         } else if dev.paired {
             actions = actions
                 .child(action_button(
@@ -474,6 +659,203 @@ impl<B: BackendClient> BluetoothView<B> {
             .child(left)
             .child(actions)
             .into_any_element()
+    }
+
+    fn render_audio_profile_row(
+        index: usize,
+        device_address: &str,
+        profile: &BluetoothAudioProfile,
+        switching_index: Option<u32>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_switching = switching_index == Some(profile.index);
+        let (row_bg, row_border, border_w) = if profile.active {
+            (theme::surface_active(), theme::border_active(), px(1.5))
+        } else if profile.available {
+            (theme::surface_elevated(), theme::border(), px(1.0))
+        } else {
+            (theme::surface(), theme::border(), px(1.0))
+        };
+
+        let radio = div()
+            .size(px(8.0))
+            .flex_shrink_0()
+            .border_1()
+            .border_color(if profile.active {
+                theme::border_active()
+            } else {
+                theme::border()
+            })
+            .bg(if profile.active {
+                theme::accent()
+            } else {
+                theme::bg()
+            })
+            .rounded_none();
+
+        let status_badge = if is_switching {
+            Some(badge("…", BadgeTone::Muted))
+        } else if !profile.available {
+            Some(badge("UNAVAILABLE", BadgeTone::Muted))
+        } else {
+            None
+        };
+
+        let mut row = div()
+            .id(("bt-audio-profile-option", index))
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .bg(row_bg)
+            .border(border_w)
+            .border_color(row_border)
+            .rounded_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(radio)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(10.0))
+                            .font_weight(if profile.active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(theme::fg())
+                            .child(profile.description.clone()),
+                    ),
+            );
+
+        if let Some(el) = status_badge {
+            row = row.child(el);
+        }
+
+        if !profile.available {
+            row = row.opacity(0.45);
+        } else if !profile.active && !busy {
+            let addr = device_address.to_owned();
+            let profile_index = profile.index;
+            row = row
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _evt, _window, cx| {
+                    this.switching_profile_index = Some(profile_index);
+                    if let Err(err) = this
+                        .backend
+                        .bt_set_audio_profile(addr.clone(), profile_index)
+                    {
+                        this.switching_profile_index = None;
+                        cx.emit(ErrorToastEvent(err.to_string()));
+                    }
+                    cx.notify();
+                }));
+        } else if busy && !is_switching {
+            row = row.opacity(0.6);
+        }
+
+        row.into_any_element()
+    }
+
+    fn render_audio_profile_modal(
+        &self,
+        dev: &BluetoothDeviceItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = self
+            .snapshot
+            .busy_address
+            .as_deref()
+            .is_some_and(|addr| addr == dev.address);
+        let switching_index = if busy {
+            self.switching_profile_index
+        } else {
+            None
+        };
+
+        let mut list = div()
+            .id("bt-audio-profile-list")
+            .w_full()
+            .max_h(px(280.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+
+        if let Some(audio) = &dev.audio {
+            for (idx, profile) in audio.profiles.iter().enumerate() {
+                list = list.child(Self::render_audio_profile_row(
+                    idx,
+                    &dev.address,
+                    profile,
+                    switching_index,
+                    busy,
+                    cx,
+                ));
+            }
+        }
+
+        modal_scrim(
+            "bt-audio-profile-scrim",
+            div()
+                .w(px(420.0))
+                .p(px(18.0))
+                .bg(theme::surface())
+                .border(px(1.5))
+                .border_color(theme::border_active())
+                .rounded_none()
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::fg())
+                                .child("AUDIO PROFILE"),
+                        )
+                        .child(
+                            div()
+                                .id("bt-audio-profile-close")
+                                .cursor_pointer()
+                                .p(px(2.0))
+                                .on_click(cx.listener(|this, _evt, _window, cx| {
+                                    this.audio_profile_device_address = None;
+                                    this.switching_profile_index = None;
+                                    cx.notify();
+                                }))
+                                .child(icon_svg(ICON_CLOSE, 13.0, theme::fg_muted())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme::fg_muted())
+                        .truncate()
+                        .child(format!("{} · {}", dev.display_name(), dev.address)),
+                )
+                .child(list),
+        )
+        .into_any_element()
     }
 
     #[expect(
@@ -855,6 +1237,15 @@ impl<B: BackendClient> Render for BluetoothView<B> {
                     cx.notify();
                 }),
             ));
+        } else if let Some(addr) = self.audio_profile_device_address.as_deref()
+            && let Some(dev) = self
+                .snapshot
+                .devices
+                .iter()
+                .find(|d| d.address == addr && d.connected && d.audio.is_some())
+                .cloned()
+        {
+            root = root.child(self.render_audio_profile_modal(&dev, cx));
         }
 
         root

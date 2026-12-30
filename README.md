@@ -29,6 +29,7 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 - Toggle Bluetooth power and discoverability, and scan for nearby devices with an automatic 20-second scan stop.
 - Organized device list grouped into **Connected** (with battery level when available), **Paired**, and **Available** devices, plus a toggle to show or hide unnamed devices.
 - Built-in pairing dialogs supporting passkey confirmation, pairing authorization, PIN/passkey entry, and code display.
+- Switch audio profiles (e.g. A2DP codecs, HSP/HFP, Off) for connected Bluetooth audio devices via WirePlumber (`wpctl`).
 
 ### Battery & Power
 - Live battery percentage, charging status, estimated remaining time (shown when available), and charge progress bar.
@@ -44,7 +45,7 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 
 - **OS / Display Server**: Linux (`x86_64`), Wayland (Hyprland recommended).
 - **Runtime Daemons**: `NetworkManager`, `BlueZ` (`bluetoothd`), `UPower`.
-- **Optional Runtime Tools**: `asusctl` (`asusd`) or `power-profiles-daemon` for performance profiles; `nm-connection-editor` for editing Wi-Fi connections.
+- **Optional Runtime Tools**: `wpctl` (`wireplumber`) for Bluetooth audio profile switching; `asusctl` (`asusd`) or `power-profiles-daemon` for performance profiles; `nm-connection-editor` for editing Wi-Fi connections.
 - **Runtime Libraries**: `wayland`, `libxkbcommon`, `fontconfig`, `freetype`.
 - **Font**: `JetBrainsMono Nerd Font` (recommended).
 

@@ -169,8 +169,13 @@ impl<B: BackendClient> HyprControlApp<B> {
             BackendEvent::FocusAndSwitchTab(tab) => {
                 if let Some(next_tab) = tab {
                     self.active_tab = next_tab;
-                    if next_tab == ActiveTab::Wifi {
-                        self.wifi.update(cx, WifiView::trigger_refresh);
+                    match next_tab {
+                        ActiveTab::Wifi => self.wifi.update(cx, WifiView::trigger_refresh),
+                        ActiveTab::Bluetooth => {
+                            self.bluetooth
+                                .update(cx, BluetoothView::trigger_audio_refresh);
+                        }
+                        ActiveTab::Battery => {}
                     }
                 }
                 window.activate_window();
@@ -221,8 +226,13 @@ impl<B: BackendClient> HyprControlApp<B> {
     fn switch_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
-            if tab == ActiveTab::Wifi {
-                self.wifi.update(cx, WifiView::trigger_refresh);
+            match tab {
+                ActiveTab::Wifi => self.wifi.update(cx, WifiView::trigger_refresh),
+                ActiveTab::Bluetooth => {
+                    self.bluetooth
+                        .update(cx, BluetoothView::trigger_audio_refresh);
+                }
+                ActiveTab::Battery => {}
             }
             cx.notify();
         }

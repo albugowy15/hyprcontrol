@@ -57,6 +57,10 @@ impl BackendHandle {
     /// # Errors
     ///
     /// Returns [`BackendError::RuntimeInit`] if the Tokio runtime cannot be created.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "wires Tokio runtime, IPC listener, workers, and command router in one cohesive startup function"
+    )]
     pub fn start() -> Result<(Self, Arc<TokioBackendClient>), BackendError> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
@@ -140,6 +144,18 @@ impl BackendHandle {
                     }
                     BackendCommand::BtPairingReply { id, decision } => {
                         let _ = bt_tx.send(BluetoothCommand::PairingReply { id, decision });
+                    }
+                    BackendCommand::BtRefresh => {
+                        let _ = bt_tx.send(BluetoothCommand::Refresh);
+                    }
+                    BackendCommand::BtSetAudioProfile {
+                        address,
+                        profile_index,
+                    } => {
+                        let _ = bt_tx.send(BluetoothCommand::SetAudioProfile {
+                            address,
+                            profile_index,
+                        });
                     }
                     BackendCommand::BatteryRefresh => {
                         let _ = bat_tx.send(BatteryCommand::Refresh);

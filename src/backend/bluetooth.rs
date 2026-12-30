@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
@@ -14,10 +15,14 @@ use zbus::message::Type as MessageType;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
-use crate::backend::traits::{BackendError, BluetoothAdapter, BluetoothError};
+use crate::backend::traits::{
+    BackendError, BluetoothAdapter, BluetoothAudioProfileProvider, BluetoothError,
+};
 use crate::models::{
-    BackendEvent, BluetoothAdapterState, BluetoothDeviceItem, BluetoothSnapshot, PairingDecision,
-    PairingPromptKind, PairingRequest, sort_bluetooth_devices,
+    BackendEvent, BluetoothAdapterState, BluetoothAudioState, BluetoothDeviceItem,
+    BluetoothSnapshot, PairingDecision, PairingPromptKind, PairingRequest,
+    parse_wpctl_bluetooth_devices, parse_wpctl_profiles, sort_bluetooth_audio_profiles,
+    sort_bluetooth_devices,
 };
 
 /// Automatic discovery stop timeout in seconds.
@@ -39,6 +44,10 @@ const IFACE_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const IFACE_OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
 static NEXT_AGENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Delay after `wpctl set-profile` so PipeWire/WirePlumber finishes activating
+/// the new profile before we re-query it.
+const AUDIO_PROFILE_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
 /// Internal command subset routed to [`BluetoothService`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +72,15 @@ pub enum BluetoothCommand {
         id: u64,
         /// User decision.
         decision: PairingDecision,
+    },
+    /// Refresh Bluetooth devices and audio profiles immediately.
+    Refresh,
+    /// Switch the `WirePlumber` audio profile for a connected Bluetooth device.
+    SetAudioProfile {
+        /// Device MAC address.
+        address: String,
+        /// `WirePlumber` profile index passed to `wpctl set-profile`.
+        profile_index: u32,
     },
 }
 
@@ -248,6 +266,7 @@ fn parse_snapshot_from_managed_objects(
             paired,
             trusted,
             battery_percent,
+            audio: None,
         });
     }
     sort_bluetooth_devices(&mut devices);
@@ -804,12 +823,97 @@ impl BluetoothAdapter for BluezBluetoothAdapter {
 }
 
 // ---------------------------------------------------------------------------
+// WirePlumber Audio Profile Provider (`wpctl`)
+// ---------------------------------------------------------------------------
+
+/// Production [`BluetoothAudioProfileProvider`] backed strictly by `wpctl`.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct WpctlAudioProfileProvider;
+
+impl BluetoothAudioProfileProvider for WpctlAudioProfileProvider {
+    async fn list_device_profiles(
+        &self,
+    ) -> Result<HashMap<String, BluetoothAudioState>, BackendError> {
+        let output = Command::new("wpctl")
+            .args(["list", "audio", "devices"])
+            .output()
+            .await
+            .map_err(|err| BluetoothError::Operation(format!("failed to run wpctl: {err}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(BluetoothError::Operation(format!(
+                "wpctl list audio devices failed: {}",
+                stderr.trim()
+            ))
+            .into());
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let bt_devices = parse_wpctl_bluetooth_devices(&stdout);
+        let mut profiles_by_mac = HashMap::with_capacity(bt_devices.len());
+
+        for (device_id, mac) in bt_devices {
+            let Ok(prof_output) = Command::new("wpctl")
+                .args(["get-profile", &device_id.to_string()])
+                .output()
+                .await
+            else {
+                continue;
+            };
+            if !prof_output.status.success() {
+                continue;
+            }
+            let prof_stdout = String::from_utf8_lossy(&prof_output.stdout);
+            let mut profiles = parse_wpctl_profiles(&prof_stdout);
+            if profiles.is_empty() {
+                continue;
+            }
+            sort_bluetooth_audio_profiles(&mut profiles);
+            profiles_by_mac.insert(
+                mac,
+                BluetoothAudioState {
+                    device_id,
+                    profiles,
+                },
+            );
+        }
+
+        Ok(profiles_by_mac)
+    }
+
+    async fn set_profile(&self, device_id: u32, profile_index: u32) -> Result<(), BackendError> {
+        let output = Command::new("wpctl")
+            .args([
+                "set-profile",
+                &device_id.to_string(),
+                &profile_index.to_string(),
+            ])
+            .output()
+            .await
+            .map_err(|err| BluetoothError::Operation(format!("failed to run wpctl: {err}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            let message = if detail.is_empty() {
+                format!("wpctl set-profile exited with {}", output.status)
+            } else {
+                format!("wpctl set-profile failed: {detail}")
+            };
+            return Err(BluetoothError::Operation(message).into());
+        }
+        tokio::time::sleep(AUDIO_PROFILE_SETTLE_DELAY).await;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Bluetooth Service Orchestrator
 // ---------------------------------------------------------------------------
 
-/// Orchestrator managing Bluetooth commands, 20s discovery auto-stop, and pairing replies.
-pub struct BluetoothService<T: BluetoothAdapter> {
+/// Orchestrator managing Bluetooth commands, 20s discovery auto-stop, audio profiles, and pairing replies.
+pub struct BluetoothService<T: BluetoothAdapter, A: BluetoothAudioProfileProvider> {
     adapter: Arc<T>,
+    audio: Arc<A>,
     event_tx: async_channel::Sender<BackendEvent>,
     registry: PairingRegistry,
     scan_deadline: Option<Instant>,
@@ -817,16 +921,18 @@ pub struct BluetoothService<T: BluetoothAdapter> {
     last_snapshot: BluetoothSnapshot,
 }
 
-impl<T: BluetoothAdapter> BluetoothService<T> {
+impl<T: BluetoothAdapter, A: BluetoothAudioProfileProvider> BluetoothService<T, A> {
     /// Creates a new [`BluetoothService`].
     #[must_use]
     pub fn new(
         adapter: Arc<T>,
+        audio: Arc<A>,
         event_tx: async_channel::Sender<BackendEvent>,
         registry: PairingRegistry,
     ) -> Self {
         Self {
             adapter,
+            audio,
             event_tx,
             registry,
             scan_deadline: None,
@@ -855,10 +961,28 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
         self.scan_deadline.is_some()
     }
 
-    /// Refreshes adapter/device state and pushes [`BackendEvent::BtUpdated`].
+    /// Refreshes adapter/device state, enriches connected devices with `wpctl` audio profiles,
+    /// and pushes [`BackendEvent::BtUpdated`].
     pub async fn refresh(&mut self, error_override: Option<String>) {
         match self.adapter.snapshot().await {
             Ok(mut snap) => {
+                if snap.adapter.powered && snap.devices.iter().any(|d| d.connected) {
+                    match self.audio.list_device_profiles().await {
+                        Ok(mut audio_map) => {
+                            for dev in &mut snap.devices {
+                                if dev.connected
+                                    && let Ok(mac) = normalize_mac_address(&dev.address)
+                                {
+                                    dev.audio = audio_map.remove(&mac);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            // CONTEXT: Graceful degradation when wpctl is unavailable or older.
+                            tracing::debug!(error = %err, "wpctl audio profile lookup unavailable");
+                        }
+                    }
+                }
                 if let Some(remaining) = self.scan_remaining_secs() {
                     snap.adapter.discovering = true;
                     snap.adapter.scan_remaining_secs = Some(remaining);
@@ -954,6 +1078,13 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
                 self.registry.reply(id, decision);
                 return;
             }
+            BluetoothCommand::Refresh => {}
+            BluetoothCommand::SetAudioProfile {
+                address,
+                profile_index,
+            } => {
+                error = self.run_set_audio_profile(address, profile_index).await;
+            }
         }
         self.refresh(error).await;
     }
@@ -974,6 +1105,61 @@ impl<T: BluetoothAdapter> BluetoothService<T> {
             DeviceOp::PairAndConnect => self.adapter.pair_and_connect(&addr).await,
             DeviceOp::Remove => self.adapter.remove(&addr).await,
         };
+        self.busy_address = None;
+        result.err().map(|err| err.to_string())
+    }
+
+    async fn run_set_audio_profile(
+        &mut self,
+        address: String,
+        profile_index: u32,
+    ) -> Option<String> {
+        self.busy_address = Some(address.clone());
+        self.last_snapshot.busy_address = Some(address.clone());
+        let _ = self
+            .event_tx
+            .send(BackendEvent::BtUpdated(Box::new(
+                self.last_snapshot.clone(),
+            )))
+            .await;
+
+        let norm_target = match normalize_mac_address(&address) {
+            Ok(mac) => mac,
+            Err(err) => {
+                self.busy_address = None;
+                return Some(err.to_string());
+            }
+        };
+
+        let cached_device_id = self.last_snapshot.devices.iter().find_map(|dev| {
+            let mac = normalize_mac_address(&dev.address).ok()?;
+            (mac == norm_target).then_some(dev.audio.as_ref()?.device_id)
+        });
+
+        let device_id = match cached_device_id {
+            Some(id) => id,
+            None => match self.audio.list_device_profiles().await {
+                Ok(map) => {
+                    if let Some(state) = map.get(&norm_target) {
+                        state.device_id
+                    } else {
+                        self.busy_address = None;
+                        return Some(
+                            BluetoothError::Operation(format!(
+                                "no audio device found for {norm_target}"
+                            ))
+                            .to_string(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    self.busy_address = None;
+                    return Some(err.to_string());
+                }
+            },
+        };
+
+        let result = self.audio.set_profile(device_id, profile_index).await;
         self.busy_address = None;
         result.err().map(|err| err.to_string())
     }
@@ -1048,7 +1234,9 @@ async fn run_connected_bt_loop(
     event_tx: async_channel::Sender<BackendEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut service = BluetoothService::new(Arc::clone(&adapter), event_tx, registry.clone());
+    let audio = Arc::new(WpctlAudioProfileProvider);
+    let mut service =
+        BluetoothService::new(Arc::clone(&adapter), audio, event_tx, registry.clone());
     service.refresh(None).await;
 
     let mut bt_events = adapter.events().await.ok();
@@ -1260,22 +1448,35 @@ mod tests {
     }
 
     mod bluetooth_service {
+        use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
         use crate::backend::bluetooth::{BluetoothCommand, BluetoothService, PairingRegistry};
-        use crate::backend::traits::{BackendError, BluetoothAdapter, BluetoothError};
+        use crate::backend::traits::{
+            BackendError, BluetoothAdapter, BluetoothAudioProfileProvider, BluetoothError,
+        };
         use crate::models::{
-            BackendEvent, BluetoothAdapterState, BluetoothSnapshot, PairingDecision,
+            BackendEvent, BluetoothAdapterState, BluetoothAudioProfile, BluetoothAudioState,
+            BluetoothDeviceItem, BluetoothSnapshot, PairingDecision,
         };
 
         struct FakeBluetoothAdapter {
             calls: Mutex<Vec<String>>,
+            devices: Mutex<Vec<BluetoothDeviceItem>>,
         }
 
         impl FakeBluetoothAdapter {
             fn new() -> Self {
                 Self {
                     calls: Mutex::new(Vec::new()),
+                    devices: Mutex::new(Vec::new()),
+                }
+            }
+
+            fn with_devices(devices: Vec<BluetoothDeviceItem>) -> Self {
+                Self {
+                    calls: Mutex::new(Vec::new()),
+                    devices: Mutex::new(devices),
                 }
             }
 
@@ -1290,11 +1491,116 @@ mod tests {
             }
         }
 
+        struct FakeAudioProfileProvider {
+            profiles: Mutex<HashMap<String, BluetoothAudioState>>,
+            calls: Mutex<Vec<(u32, u32)>>,
+            fail_list: bool,
+            fail_set: bool,
+        }
+
+        impl FakeAudioProfileProvider {
+            fn empty() -> Self {
+                Self {
+                    profiles: Mutex::new(HashMap::new()),
+                    calls: Mutex::new(Vec::new()),
+                    fail_list: false,
+                    fail_set: false,
+                }
+            }
+
+            fn with_profiles(profiles: HashMap<String, BluetoothAudioState>) -> Self {
+                Self {
+                    profiles: Mutex::new(profiles),
+                    calls: Mutex::new(Vec::new()),
+                    fail_list: false,
+                    fail_set: false,
+                }
+            }
+
+            fn recorded_calls(&self) -> Vec<(u32, u32)> {
+                self.calls.lock().map_or_else(|_| Vec::new(), |g| g.clone())
+            }
+        }
+
+        impl BluetoothAudioProfileProvider for FakeAudioProfileProvider {
+            fn list_device_profiles(
+                &self,
+            ) -> impl std::future::Future<
+                Output = Result<HashMap<String, BluetoothAudioState>, BackendError>,
+            > + Send {
+                let res = if self.fail_list {
+                    Err(BluetoothError::Operation("wpctl missing".to_owned()).into())
+                } else {
+                    Ok(self
+                        .profiles
+                        .lock()
+                        .map_or_else(|_| HashMap::new(), |g| g.clone()))
+                };
+                std::future::ready(res)
+            }
+
+            fn set_profile(
+                &self,
+                device_id: u32,
+                profile_index: u32,
+            ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+                if let Ok(mut guard) = self.calls.lock() {
+                    guard.push((device_id, profile_index));
+                }
+                let res = if self.fail_set {
+                    Err(BluetoothError::Operation("set-profile failed".to_owned()).into())
+                } else {
+                    Ok(())
+                };
+                std::future::ready(res)
+            }
+        }
+
+        fn sample_device(address: &str, connected: bool) -> BluetoothDeviceItem {
+            BluetoothDeviceItem {
+                address: address.to_owned(),
+                alias: "Headphones".to_owned(),
+                name: Some("Headphones".to_owned()),
+                icon: Some("audio-headphones".to_owned()),
+                connected,
+                paired: true,
+                trusted: true,
+                battery_percent: Some(80),
+                audio: None,
+            }
+        }
+
+        fn sample_audio_state(device_id: u32) -> BluetoothAudioState {
+            BluetoothAudioState {
+                device_id,
+                profiles: vec![
+                    BluetoothAudioProfile {
+                        index: 131_076,
+                        description: "High Fidelity Playback (A2DP Sink, codec AAC)".to_owned(),
+                        active: true,
+                        available: true,
+                        priority: 133,
+                    },
+                    BluetoothAudioProfile {
+                        index: 196_865,
+                        description: "Headset Head Unit (HSP/HFP, codec MSBC)".to_owned(),
+                        active: false,
+                        available: true,
+                        priority: 6,
+                    },
+                ],
+            }
+        }
+
         impl BluetoothAdapter for FakeBluetoothAdapter {
             fn snapshot(
                 &self,
             ) -> impl std::future::Future<Output = Result<BluetoothSnapshot, BackendError>> + Send
             {
+                let devices = self
+                    .devices
+                    .lock()
+                    .map_or_else(|_| Vec::new(), |g| g.clone());
                 std::future::ready(Ok(BluetoothSnapshot {
                     adapter: BluetoothAdapterState {
                         present: true,
@@ -1305,7 +1611,7 @@ mod tests {
                         discovering: false,
                         scan_remaining_secs: None,
                     },
-                    devices: Vec::new(),
+                    devices,
                     busy_address: None,
                     error: None,
                 }))
@@ -1377,9 +1683,10 @@ mod tests {
         #[tokio::test]
         async fn auto_stops_discovery_when_deadline_expires() {
             let adapter = Arc::new(FakeBluetoothAdapter::new());
+            let audio = Arc::new(FakeAudioProfileProvider::empty());
             let (tx, rx) = async_channel::unbounded();
             let mut service =
-                BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
+                BluetoothService::new(Arc::clone(&adapter), audio, tx, PairingRegistry::default());
 
             service
                 .handle_command(BluetoothCommand::SetScanning(true))
@@ -1402,8 +1709,9 @@ mod tests {
             let registry = PairingRegistry::default();
             let (id, rx) = registry.register();
             let adapter = Arc::new(FakeBluetoothAdapter::new());
+            let audio = Arc::new(FakeAudioProfileProvider::empty());
             let (event_tx, _event_rx) = async_channel::unbounded();
-            let mut service = BluetoothService::new(adapter, event_tx, registry);
+            let mut service = BluetoothService::new(adapter, audio, event_tx, registry);
 
             service
                 .handle_command(BluetoothCommand::PairingReply {
@@ -1418,9 +1726,10 @@ mod tests {
         #[tokio::test]
         async fn emits_pair_and_connect_then_remove() {
             let adapter = Arc::new(FakeBluetoothAdapter::new());
+            let audio = Arc::new(FakeAudioProfileProvider::empty());
             let (tx, _rx) = async_channel::unbounded();
             let mut service =
-                BluetoothService::new(Arc::clone(&adapter), tx, PairingRegistry::default());
+                BluetoothService::new(Arc::clone(&adapter), audio, tx, PairingRegistry::default());
 
             service
                 .handle_command(BluetoothCommand::PairAndConnect(
@@ -1438,6 +1747,147 @@ mod tests {
                     "pair_and_connect:AA:BB:CC:DD:EE:FF",
                     "remove:AA:BB:CC:DD:EE:FF"
                 ]
+            );
+        }
+
+        #[tokio::test]
+        async fn attaches_audio_profiles_only_to_connected_devices() {
+            let connected_mac = "24:01:6F:A1:9C:B6";
+            let disconnected_mac = "AA:BB:CC:DD:EE:FF";
+            let adapter = Arc::new(FakeBluetoothAdapter::with_devices(vec![
+                sample_device(connected_mac, true),
+                sample_device(disconnected_mac, false),
+            ]));
+            let mut map = HashMap::new();
+            map.insert(connected_mac.to_owned(), sample_audio_state(114));
+            map.insert(disconnected_mac.to_owned(), sample_audio_state(115));
+            let audio = Arc::new(FakeAudioProfileProvider::with_profiles(map));
+            let (tx, rx) = async_channel::unbounded();
+            let mut service = BluetoothService::new(adapter, audio, tx, PairingRegistry::default());
+
+            service.refresh(None).await;
+
+            let event = rx.try_recv().ok();
+            let Some(BackendEvent::BtUpdated(snap)) = event else {
+                panic!("expected BtUpdated event");
+            };
+            assert!(snap.devices[0].audio.is_some());
+            assert_eq!(
+                snap.devices[0].audio.as_ref().map(|a| a.device_id),
+                Some(114)
+            );
+            assert!(snap.devices[1].audio.is_none());
+            assert!(snap.error.is_none());
+        }
+
+        #[tokio::test]
+        async fn degrades_gracefully_when_wpctl_lookup_fails() {
+            let adapter = Arc::new(FakeBluetoothAdapter::with_devices(vec![sample_device(
+                "24:01:6F:A1:9C:B6",
+                true,
+            )]));
+            let audio = Arc::new(FakeAudioProfileProvider {
+                profiles: Mutex::new(HashMap::new()),
+                calls: Mutex::new(Vec::new()),
+                fail_list: true,
+                fail_set: false,
+            });
+            let (tx, rx) = async_channel::unbounded();
+            let mut service = BluetoothService::new(adapter, audio, tx, PairingRegistry::default());
+
+            service.refresh(None).await;
+
+            let Some(BackendEvent::BtUpdated(snap)) = rx.try_recv().ok() else {
+                panic!("expected BtUpdated event");
+            };
+            assert_eq!(snap.devices.len(), 1);
+            assert!(snap.devices[0].audio.is_none());
+            assert!(snap.error.is_none());
+        }
+
+        #[tokio::test]
+        async fn switches_audio_profile_and_reports_errors() {
+            let mac = "24:01:6F:A1:9C:B6";
+            let adapter = Arc::new(FakeBluetoothAdapter::with_devices(vec![sample_device(
+                mac, true,
+            )]));
+            let mut map = HashMap::new();
+            map.insert(mac.to_owned(), sample_audio_state(114));
+            let audio = Arc::new(FakeAudioProfileProvider::with_profiles(map));
+            let (tx, rx) = async_channel::unbounded();
+            let mut service = BluetoothService::new(
+                Arc::clone(&adapter),
+                Arc::clone(&audio),
+                tx,
+                PairingRegistry::default(),
+            );
+
+            service.refresh(None).await;
+            let _ = rx.try_recv();
+
+            service
+                .handle_command(BluetoothCommand::SetAudioProfile {
+                    address: mac.to_owned(),
+                    profile_index: 196_865,
+                })
+                .await;
+
+            assert_eq!(audio.recorded_calls(), vec![(114, 196_865)]);
+            // Drains busy snapshot, checks final refresh snapshot has no error.
+            let _ = rx.try_recv();
+            let Some(BackendEvent::BtUpdated(done)) = rx.try_recv().ok() else {
+                panic!("expected final BtUpdated event");
+            };
+            assert!(done.error.is_none());
+            assert!(done.busy_address.is_none());
+
+            // Missing audio card reports an error.
+            service
+                .handle_command(BluetoothCommand::SetAudioProfile {
+                    address: "00:11:22:33:44:55".to_owned(),
+                    profile_index: 0,
+                })
+                .await;
+            let _ = rx.try_recv();
+            let Some(BackendEvent::BtUpdated(err_snap)) = rx.try_recv().ok() else {
+                panic!("expected error BtUpdated event");
+            };
+            assert!(err_snap.error.is_some());
+        }
+
+        #[tokio::test]
+        async fn reports_error_when_set_profile_fails() {
+            let mac = "24:01:6F:A1:9C:B6";
+            let adapter = Arc::new(FakeBluetoothAdapter::with_devices(vec![sample_device(
+                mac, true,
+            )]));
+            let mut map = HashMap::new();
+            map.insert(mac.to_owned(), sample_audio_state(114));
+            let audio = Arc::new(FakeAudioProfileProvider {
+                profiles: Mutex::new(map),
+                calls: Mutex::new(Vec::new()),
+                fail_list: false,
+                fail_set: true,
+            });
+            let (tx, rx) = async_channel::unbounded();
+            let mut service = BluetoothService::new(adapter, audio, tx, PairingRegistry::default());
+
+            service
+                .handle_command(BluetoothCommand::SetAudioProfile {
+                    address: mac.to_owned(),
+                    profile_index: 196_865,
+                })
+                .await;
+
+            let _ = rx.try_recv();
+            let Some(BackendEvent::BtUpdated(err_snap)) = rx.try_recv().ok() else {
+                panic!("expected error BtUpdated event");
+            };
+            assert!(
+                err_snap
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("set-profile failed"))
             );
         }
 
