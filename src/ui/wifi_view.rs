@@ -385,7 +385,6 @@ impl<B: BackendClient> WifiView<B> {
         net: &WifiNetworkItem,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_top = index == 0;
         let is_connecting = self
             .snapshot
             .connecting_ssid
@@ -394,7 +393,7 @@ impl<B: BackendClient> WifiView<B> {
         let menu_open = self.open_menu_ssid.as_deref() == Some(net.ssid.as_str());
         let band = band_label(net.frequency_mhz);
         let signal_icon = wifi_signal_icon(signal_level(net.strength));
-        let signal_color = if is_top { theme::accent() } else { theme::fg() };
+        let signal_color = theme::fg();
 
         let net_for_connect = net.clone();
         let ssid_for_menu = net.ssid.clone();
@@ -409,11 +408,7 @@ impl<B: BackendClient> WifiView<B> {
             } else {
                 "Connect"
             },
-            if is_top {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
+            ButtonVariant::Secondary,
             is_connecting,
             cx.listener(move |this, _evt, window, cx| {
                 this.on_connect_clicked(&net_for_connect, window, cx);
