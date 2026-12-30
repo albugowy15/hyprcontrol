@@ -1,4 +1,4 @@
-//! Bluetooth backend built directly on `BlueZ` System D-Bus via `zbus 5`
+//! Bluetooth backend built directly on `BlueZ` System D-Bus via `zbus 6`
 //! with an integrated `org.bluez.Agent1` pairing agent.
 
 use std::collections::HashMap;
@@ -12,8 +12,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
 use zbus::message::Type as MessageType;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
-use zbus::{Connection, MatchRule, MessageStream, Proxy};
+use zbus::{
+    Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy,
+};
 
 use crate::backend::traits::{
     BackendError, BluetoothAdapter, BluetoothAudioProfileProvider, BluetoothError,
@@ -198,17 +199,17 @@ fn select_default_adapter_path(objects: &ManagedObjects) -> Option<OwnedObjectPa
     candidates.into_iter().next().cloned()
 }
 
-fn prop_string(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn prop_string(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     let val = props.get(key)?;
     <&str>::try_from(val).ok().map(str::to_owned)
 }
 
-fn prop_bool(props: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+fn prop_bool(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
     let val = props.get(key)?;
     bool::try_from(val).ok()
 }
 
-fn prop_u8(props: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
+fn prop_u8(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<u8> {
     let val = props.get(key)?;
     u8::try_from(val).ok()
 }
@@ -536,8 +537,7 @@ impl Drop for AgentRegistration {
                 )
                 .await
                 {
-                    let _: Result<(), zbus::Error> =
-                        proxy.call("UnregisterAgent", &(path.as_ref(),)).await;
+                    let _: Result<(), zbus::Error> = proxy.call("UnregisterAgent", &(&path,)).await;
                 }
                 let _ = conn
                     .object_server()
@@ -587,7 +587,7 @@ async fn register_pairing_agent(
     };
 
     if let Err(err) = manager
-        .call::<_, _, ()>("RegisterAgent", &(path.as_ref(), "KeyboardDisplay"))
+        .call::<_, _, ()>("RegisterAgent", &(&path, "KeyboardDisplay"))
         .await
     {
         tracing::warn!(error = %err, "BlueZ agent registration failed");
@@ -599,7 +599,7 @@ async fn register_pairing_agent(
     }
 
     if let Err(err) = manager
-        .call::<_, _, ()>("RequestDefaultAgent", &(path.as_ref(),))
+        .call::<_, _, ()>("RequestDefaultAgent", &(&path,))
         .await
     {
         // CONTEXT: Another desktop agent may hold default; keep our non-default registration active.
@@ -666,24 +666,19 @@ impl BluezBluetoothAdapter {
         let props_rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(BLUEZ_SERVICE)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
             .interface(IFACE_PROPERTIES)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
             .member("PropertiesChanged")
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
-            .path_namespace(self.adapter_path.as_ref())
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
-            .build();
+            .path_namespace(&self.adapter_path)
+            .build()
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
 
         let om_rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(BLUEZ_SERVICE)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
             .interface(IFACE_OBJECT_MANAGER)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
             .path(BLUEZ_ROOT_PATH)
-            .map_err(|err| BluetoothError::Operation(err.to_string()))?
-            .build();
+            .build()
+            .map_err(|err| BluetoothError::Operation(err.to_string()))?;
 
         let props_stream = MessageStream::for_match_rule(props_rule, &self.conn, None)
             .await
@@ -816,7 +811,7 @@ impl BluetoothAdapter for BluezBluetoothAdapter {
         let dev_path = device_object_path(self.adapter_path.as_str(), address)?;
         let proxy = self.adapter_proxy().await?;
         proxy
-            .call::<_, _, ()>("RemoveDevice", &(dev_path.as_ref(),))
+            .call::<_, _, ()>("RemoveDevice", &(&dev_path,))
             .await
             .map_err(|err| BluetoothError::Operation(err.to_string()).into())
     }
@@ -1288,7 +1283,7 @@ mod tests {
 
         use zbus::fdo::ManagedObjects;
         use zbus::names::OwnedInterfaceName;
-        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str};
+        use zbus::{OwnedObjectPath, OwnedVariant, Str};
 
         use crate::backend::bluetooth::{
             IFACE_ADAPTER, IFACE_BATTERY, IFACE_DEVICE, device_object_path, mac_from_device_path,
@@ -1312,8 +1307,8 @@ mod tests {
             })
         }
 
-        fn str_val(s: &str) -> OwnedValue {
-            OwnedValue::from(Str::from(s.to_owned()))
+        fn str_val(s: &str) -> OwnedVariant {
+            OwnedVariant::from(Str::from(s.to_owned()))
         }
 
         #[test]
@@ -1378,9 +1373,9 @@ mod tests {
             let mut hci0_props = HashMap::new();
             hci0_props.insert("Alias".to_owned(), str_val("Laptop"));
             hci0_props.insert("Address".to_owned(), str_val("11:22:33:44:55:66"));
-            hci0_props.insert("Powered".to_owned(), OwnedValue::from(true));
-            hci0_props.insert("Discoverable".to_owned(), OwnedValue::from(false));
-            hci0_props.insert("Discovering".to_owned(), OwnedValue::from(true));
+            hci0_props.insert("Powered".to_owned(), OwnedVariant::from(true));
+            hci0_props.insert("Discoverable".to_owned(), OwnedVariant::from(false));
+            hci0_props.insert("Discovering".to_owned(), OwnedVariant::from(true));
             let mut hci0_ifaces = HashMap::new();
             hci0_ifaces.insert(iface_name(IFACE_ADAPTER), hci0_props);
             objects.insert(obj_path("/org/bluez/hci0"), hci0_ifaces);
@@ -1390,11 +1385,11 @@ mod tests {
             dev_props.insert("Alias".to_owned(), str_val("Headphones"));
             dev_props.insert("Name".to_owned(), str_val("WH-1000XM5"));
             dev_props.insert("Icon".to_owned(), str_val("audio-headset"));
-            dev_props.insert("Connected".to_owned(), OwnedValue::from(true));
-            dev_props.insert("Paired".to_owned(), OwnedValue::from(true));
-            dev_props.insert("Trusted".to_owned(), OwnedValue::from(true));
+            dev_props.insert("Connected".to_owned(), OwnedVariant::from(true));
+            dev_props.insert("Paired".to_owned(), OwnedVariant::from(true));
+            dev_props.insert("Trusted".to_owned(), OwnedVariant::from(true));
             let mut bat_props = HashMap::new();
-            bat_props.insert("Percentage".to_owned(), OwnedValue::from(85u8));
+            bat_props.insert("Percentage".to_owned(), OwnedVariant::from(85u8));
             let mut dev_ifaces = HashMap::new();
             dev_ifaces.insert(iface_name(IFACE_DEVICE), dev_props);
             dev_ifaces.insert(iface_name(IFACE_BATTERY), bat_props);

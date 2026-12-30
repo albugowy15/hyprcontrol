@@ -10,8 +10,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy};
 
 use crate::backend::traits::{BackendError, BatteryError, BatteryReader, PowerProfileProvider};
 use crate::models::{
@@ -468,7 +467,7 @@ impl PowerProfileProvider for PowerProfilesDaemonProvider {
             .await
             .map_err(|err| BatteryError::Profile(err.to_string()))?;
         let active = proxy.get_property::<String>("ActiveProfile").await.ok();
-        let raw_profiles: Vec<HashMap<String, zbus::zvariant::OwnedValue>> =
+        let raw_profiles: Vec<HashMap<String, OwnedVariant>> =
             proxy.get_property("Profiles").await.unwrap_or_default();
         let mut available_profiles = Vec::new();
         for entry in raw_profiles {

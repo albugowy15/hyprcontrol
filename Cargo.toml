@@ -66,7 +66,15 @@ tracing-subscriber = {
     "tracing-log",
   ]
 }
-zbus = "5"
+zbus = {
+  version = "6",
+  default-features = false,
+  features = [
+    "proxy",
+    "service",
+    "tokio",
+  ]
+}
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

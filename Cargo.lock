@@ -2262,7 +2262,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "zbus 5.19.2",
+ "zbus 6.11.0",
 ]
 
 [[package]]
