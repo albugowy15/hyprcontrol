@@ -13,11 +13,13 @@ pub enum ActiveTab {
     Bluetooth,
     /// Battery telemetry and performance profile switching.
     Battery,
+    /// Audio devices, application streams, and live level meters.
+    Audio,
 }
 
 impl ActiveTab {
     /// Ordered list of all tabs shown in the sidebar.
-    pub const ALL: [Self; 3] = [Self::Wifi, Self::Bluetooth, Self::Battery];
+    pub const ALL: [Self; 4] = [Self::Wifi, Self::Bluetooth, Self::Battery, Self::Audio];
 
     /// Returns the human-readable sidebar label for this tab.
     ///
@@ -29,6 +31,7 @@ impl ActiveTab {
     /// assert_eq!(ActiveTab::Wifi.label(), "Wi-Fi");
     /// assert_eq!(ActiveTab::Bluetooth.label(), "Bluetooth");
     /// assert_eq!(ActiveTab::Battery.label(), "Battery");
+    /// assert_eq!(ActiveTab::Audio.label(), "Audio");
     /// ```
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -36,6 +39,7 @@ impl ActiveTab {
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
             Self::Battery => "Battery",
+            Self::Audio => "Audio",
         }
     }
 
@@ -49,6 +53,7 @@ impl ActiveTab {
     /// assert_eq!(ActiveTab::Wifi.shortcut_key(), '1');
     /// assert_eq!(ActiveTab::Bluetooth.shortcut_key(), '2');
     /// assert_eq!(ActiveTab::Battery.shortcut_key(), '3');
+    /// assert_eq!(ActiveTab::Audio.shortcut_key(), '4');
     /// ```
     #[must_use]
     pub const fn shortcut_key(self) -> char {
@@ -56,6 +61,7 @@ impl ActiveTab {
             Self::Wifi => '1',
             Self::Bluetooth => '2',
             Self::Battery => '3',
+            Self::Audio => '4',
         }
     }
 }
@@ -64,7 +70,7 @@ impl ActiveTab {
 #[derive(Debug, Parser)]
 #[command(
     name = "hyprcontrol",
-    about = "Native Wayland/Hyprland control center for Wi-Fi, Bluetooth, and Battery & Power"
+    about = "Native Wayland/Hyprland control center for Wi-Fi, Bluetooth, Battery & Power, and Audio"
 )]
 pub struct CliArgs {
     /// Initial tab to display (or switch to on an already-running instance).
@@ -98,6 +104,12 @@ mod tests {
         }
 
         #[test]
+        fn parses_audio_tab_flag() {
+            let parsed = CliArgs::try_parse_from(["hyprcontrol", "--tab", "audio"]);
+            assert_eq!(parsed.ok().and_then(|a| a.tab), Some(ActiveTab::Audio));
+        }
+
+        #[test]
         fn defaults_to_none_when_tab_omitted() {
             let parsed = CliArgs::try_parse_from(["hyprcontrol"]);
             assert_eq!(parsed.ok().and_then(|a| a.tab), None);
@@ -105,7 +117,7 @@ mod tests {
 
         #[test]
         fn rejects_unknown_tab_value() {
-            let parsed = CliArgs::try_parse_from(["hyprcontrol", "--tab", "audio"]);
+            let parsed = CliArgs::try_parse_from(["hyprcontrol", "--tab", "unknown"]);
             assert!(parsed.is_err());
         }
     }

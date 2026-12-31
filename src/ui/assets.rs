@@ -40,6 +40,18 @@ pub const ICON_MOUSE: &str = "icons/mouse.svg";
 pub const ICON_PHONE: &str = "icons/phone.svg";
 /// Icon asset path for generic Bluetooth devices.
 pub const ICON_DEVICE: &str = "icons/device.svg";
+/// Icon asset path for high output volume.
+pub const ICON_VOLUME_HIGH: &str = "icons/volume-high.svg";
+/// Icon asset path for low output volume.
+pub const ICON_VOLUME_LOW: &str = "icons/volume-low.svg";
+/// Icon asset path for muted output volume.
+pub const ICON_VOLUME_MUTE: &str = "icons/volume-mute.svg";
+/// Icon asset path for active microphone input.
+pub const ICON_MIC: &str = "icons/mic.svg";
+/// Icon asset path for muted microphone input.
+pub const ICON_MIC_OFF: &str = "icons/mic-off.svg";
+/// Icon asset path for dropdown chevrons.
+pub const ICON_CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 
 const SVG_WIFI_1: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M1.5 5.5a9.5 9.5 0 0 1 13 0" opacity="0.22"/><path d="M3.7 8a6.2 6.2 0 0 1 8.6 0" opacity="0.22"/><path d="M6 10.5a3 3 0 0 1 4 0" opacity="0.22"/><rect x="7.1" y="12.2" width="1.8" height="1.8" fill="currentColor" stroke="none"/></svg>"#;
 
@@ -77,10 +89,22 @@ const SVG_PHONE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 
 const SVG_DEVICE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="10" height="10"/><rect x="6.5" y="6.5" width="3" height="3" fill="currentColor" stroke="none"/></svg>"#;
 
+const SVG_VOLUME_HIGH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M2.5 6H5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/><path d="M12.8 3.5a6.2 6.2 0 0 1 0 9"/></svg>"#;
+
+const SVG_VOLUME_LOW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M2.5 6H5l3.5-3v10L5 10H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/></svg>"#;
+
+const SVG_VOLUME_MUTE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M2.5 6H5l3.5-3v10L5 10H2.5z"/><path d="M11 6l3.5 4M14.5 6L11 10"/></svg>"#;
+
+const SVG_MIC: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><rect x="6" y="2" width="4" height="7"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><path d="M8 12v2M5.5 14h5"/></svg>"#;
+
+const SVG_MIC_OFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><rect x="6" y="2" width="4" height="7"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><path d="M8 12v2M5.5 14h5"/><path d="M2.5 2.5l11 11"/></svg>"#;
+
+const SVG_CHEVRON_DOWN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M4 6l4 4 4-4"/></svg>"#;
+
 /// Embedded static SVG asset provider passed to `gpui::Application::with_assets`.
 pub struct EmbeddedAssets;
 
-const ALL_ICONS: [(&str, &str); 18] = [
+const ALL_ICONS: [(&str, &str); 24] = [
     (ICON_WIFI_1, SVG_WIFI_1),
     (ICON_WIFI_2, SVG_WIFI_2),
     (ICON_WIFI_3, SVG_WIFI_3),
@@ -99,6 +123,12 @@ const ALL_ICONS: [(&str, &str); 18] = [
     (ICON_MOUSE, SVG_MOUSE),
     (ICON_PHONE, SVG_PHONE),
     (ICON_DEVICE, SVG_DEVICE),
+    (ICON_VOLUME_HIGH, SVG_VOLUME_HIGH),
+    (ICON_VOLUME_LOW, SVG_VOLUME_LOW),
+    (ICON_VOLUME_MUTE, SVG_VOLUME_MUTE),
+    (ICON_MIC, SVG_MIC),
+    (ICON_MIC_OFF, SVG_MIC_OFF),
+    (ICON_CHEVRON_DOWN, SVG_CHEVRON_DOWN),
 ];
 
 impl AssetSource for EmbeddedAssets {
@@ -153,5 +183,23 @@ pub fn bluetooth_device_icon(hint: Option<&str>) -> &'static str {
         ICON_PHONE
     } else {
         ICON_DEVICE
+    }
+}
+
+/// Selects the appropriate volume or microphone icon for an audio row.
+#[must_use]
+pub const fn volume_icon(volume_percent: u16, muted: bool, is_input: bool) -> &'static str {
+    if is_input {
+        if muted || volume_percent == 0 {
+            ICON_MIC_OFF
+        } else {
+            ICON_MIC
+        }
+    } else if muted || volume_percent == 0 {
+        ICON_VOLUME_MUTE
+    } else if volume_percent < 50 {
+        ICON_VOLUME_LOW
+    } else {
+        ICON_VOLUME_HIGH
     }
 }

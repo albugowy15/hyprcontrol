@@ -211,25 +211,25 @@ pub struct BluetoothAdapterState {
     pub scan_remaining_secs: Option<u8>,
 }
 
-/// Single audio profile reported by `WirePlumber` (`wpctl get-profile`).
+/// Single audio profile reported by `PipeWire`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothAudioProfile {
-    /// `WirePlumber` profile index passed to `wpctl set-profile`.
+    /// `PipeWire` profile index passed to `set_param(ParamType::Profile, ...)`.
     pub index: u32,
     /// Human-readable profile description (e.g. `"High Fidelity Playback (A2DP Sink, codec AAC)"`).
     pub description: String,
     /// Whether this profile is currently active (`*` marker).
     pub active: bool,
-    /// Whether this profile can be selected (`true` for `[available]` or `[unknown]`).
+    /// Whether this profile can be selected (`true` for available or unknown availability).
     pub available: bool,
-    /// `WirePlumber` profile priority (`prio=<N>`).
+    /// `PipeWire` profile priority.
     pub priority: u32,
 }
 
-/// `PipeWire`/`WirePlumber` audio profile state for a connected Bluetooth device.
+/// `PipeWire` audio profile state for a connected Bluetooth device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothAudioState {
-    /// `WirePlumber` audio device ID.
+    /// `PipeWire` audio device ID.
     pub device_id: u32,
     /// Sorted selectable audio profiles for this device.
     pub profiles: Vec<BluetoothAudioProfile>,
@@ -382,132 +382,43 @@ pub fn filter_bluetooth_devices(
     })
 }
 
-/// Parses `wpctl list audio devices` output into `(device_id, mac_address)` pairs
-/// for Bluetooth (`bluez_card.*`) audio devices.
+/// Parses an uppercase Bluetooth MAC address from a `PipeWire` `bluez_card.*` device name.
 ///
 /// # Examples
 ///
 /// ```
-/// use hyprcontrol::models::parse_wpctl_bluetooth_devices;
+/// use hyprcontrol::models::parse_bluez_card_mac;
 ///
-/// let output = "86\talsa_card.pci-0000\taudio/device\n114\tbluez_card.24_01_6f_a1_9c_b6\taudio/device\n";
 /// assert_eq!(
-///     parse_wpctl_bluetooth_devices(output),
-///     vec![(114, "24:01:6F:A1:9C:B6".to_owned())]
+///     parse_bluez_card_mac("bluez_card.24_01_6f_a1_9c_b6"),
+///     Some("24:01:6F:A1:9C:B6".to_owned())
 /// );
+/// assert_eq!(
+///     parse_bluez_card_mac("bluez_card.24_01_6F_A1_9C_B7.1"),
+///     Some("24:01:6F:A1:9C:B7".to_owned())
+/// );
+/// assert_eq!(parse_bluez_card_mac("alsa_card.pci-0000_00_1f.3"), None);
 /// ```
 #[must_use]
-pub fn parse_wpctl_bluetooth_devices(output: &str) -> Vec<(u32, String)> {
-    let mut devices = Vec::new();
-    for line in output.lines() {
-        let mut tokens = line.split_whitespace();
-        let (Some(id_tok), Some(name_tok)) = (tokens.next(), tokens.next()) else {
-            continue;
-        };
-        let Ok(device_id) = id_tok.parse::<u32>() else {
-            continue;
-        };
-        let Some(rest) = name_tok.strip_prefix("bluez_card.") else {
-            continue;
-        };
-        let raw_mac = rest.split('.').next().unwrap_or(rest);
-        let octets: Vec<&str> = raw_mac.split('_').collect();
-        if octets.len() != 6
-            || !octets
-                .iter()
-                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            continue;
-        }
-        let mut mac = String::with_capacity(17);
-        for (idx, part) in octets.iter().enumerate() {
-            if idx > 0 {
-                mac.push(':');
-            }
-            mac.push_str(&part.to_ascii_uppercase());
-        }
-        devices.push((device_id, mac));
+pub fn parse_bluez_card_mac(device_name: &str) -> Option<String> {
+    let rest = device_name.strip_prefix("bluez_card.")?;
+    let raw_mac = rest.split('.').next().unwrap_or(rest);
+    let octets: Vec<&str> = raw_mac.split('_').collect();
+    if octets.len() != 6
+        || !octets
+            .iter()
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
     }
-    devices
-}
-
-/// Parses `wpctl get-profile <ID>` output into structured [`BluetoothAudioProfile`] entries.
-///
-/// # Examples
-///
-/// ```
-/// use hyprcontrol::models::parse_wpctl_profiles;
-///
-/// let output = "\
-/// Profiles for device 114 (Headphones):
-///    0  Off [available]  prio=0
-///  * 131076  High Fidelity Playback (A2DP Sink, codec AAC) [available]  prio=133
-///    2  HDMI 2 [unavailable]  prio=5700
-///    13  Pro Audio [unknown]  prio=1
-/// ";
-/// let profiles = parse_wpctl_profiles(output);
-/// assert_eq!(profiles.len(), 4);
-/// assert!(profiles[1].active);
-/// assert_eq!(profiles[1].index, 131076);
-/// assert_eq!(profiles[1].priority, 133);
-/// assert!(!profiles[2].available);
-/// assert!(profiles[3].available);
-/// ```
-#[must_use]
-pub fn parse_wpctl_profiles(output: &str) -> Vec<BluetoothAudioProfile> {
-    let mut profiles = Vec::new();
-    for raw_line in output.lines() {
-        let mut line = raw_line.trim();
-        if line.is_empty() {
-            continue;
+    let mut mac = String::with_capacity(17);
+    for (idx, part) in octets.iter().enumerate() {
+        if idx > 0 {
+            mac.push(':');
         }
-        let active = if let Some(rest) = line.strip_prefix('*') {
-            line = rest.trim_start();
-            true
-        } else {
-            false
-        };
-
-        let Some(split_pos) = line.find(char::is_whitespace) else {
-            continue;
-        };
-        let Ok(index) = line[..split_pos].parse::<u32>() else {
-            continue;
-        };
-        let mut body = line[split_pos..].trim();
-
-        let mut priority = 0;
-        if let Some((before_prio, prio_part)) = body.rsplit_once("prio=")
-            && let Ok(parsed_prio) = prio_part.trim().parse::<u32>()
-        {
-            priority = parsed_prio;
-            body = before_prio.trim_end();
-        }
-
-        let mut available = true;
-        if let Some(open_idx) = body.rfind('[')
-            && body.ends_with(']')
-        {
-            let tag = body[open_idx + 1..body.len() - 1].trim();
-            if matches!(tag, "available" | "unavailable" | "unknown") {
-                available = tag != "unavailable";
-                body = body[..open_idx].trim_end();
-            }
-        }
-
-        if body.is_empty() {
-            continue;
-        }
-
-        profiles.push(BluetoothAudioProfile {
-            index,
-            description: body.to_owned(),
-            active,
-            available,
-            priority,
-        });
+        mac.push_str(&part.to_ascii_uppercase());
     }
-    profiles
+    Some(mac)
 }
 
 /// Sorts Bluetooth audio profiles: available first, non-Off before Off,
@@ -826,6 +737,355 @@ pub fn profile_info_from_id(id: &str) -> PowerProfileInfo {
 }
 
 // ---------------------------------------------------------------------------
+// Audio (Native PipeWire)
+// ---------------------------------------------------------------------------
+
+/// Maximum volume percentage allowed by the Audio sliders (`150%`).
+pub const AUDIO_MAX_VOLUME_PERCENT: u16 = 150;
+
+/// Per-tick linear decay step applied to peak visualizer bars (~33 ms ticks).
+pub const PEAK_DECAY_STEP: f32 = 0.045;
+
+/// Converts a `PipeWire` cubic-scaled linear gain (`1.0 == 100%`) to `0..=150%`.
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::pipewire_linear_to_percent;
+///
+/// assert_eq!(pipewire_linear_to_percent(0.0), 0);
+/// assert_eq!(pipewire_linear_to_percent(0.512), 80);
+/// assert_eq!(pipewire_linear_to_percent(1.0), 100);
+/// assert_eq!(pipewire_linear_to_percent(3.375), 150);
+/// ```
+#[must_use]
+pub fn pipewire_linear_to_percent(linear: f32) -> u16 {
+    if !linear.is_finite() || linear <= 0.0 {
+        return 0;
+    }
+    let scaled = (linear.cbrt() * 100.0)
+        .round()
+        .clamp(0.0, f32::from(AUDIO_MAX_VOLUME_PERCENT));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is explicitly clamped to 0.0..=150.0 before casting to u16"
+    )]
+    {
+        scaled as u16
+    }
+}
+
+/// Converts a `0..=150%` UI volume percentage to a `PipeWire` linear gain (`percent/100` cubed).
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::percent_to_pipewire_linear;
+///
+/// assert!((percent_to_pipewire_linear(0) - 0.0).abs() < 1e-6);
+/// assert!((percent_to_pipewire_linear(100) - 1.0).abs() < 1e-6);
+/// assert!((percent_to_pipewire_linear(150) - 3.375).abs() < 1e-4);
+/// ```
+#[must_use]
+pub fn percent_to_pipewire_linear(percent: u16) -> f32 {
+    let x = f32::from(percent.min(AUDIO_MAX_VOLUME_PERCENT)) / 100.0;
+    x * x * x
+}
+
+/// Smooths a peak meter level with instant attack and linear decay by [`PEAK_DECAY_STEP`].
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::{PEAK_DECAY_STEP, decay_peak_level};
+///
+/// assert!((decay_peak_level(0.2, 0.8) - 0.8).abs() < 1e-6);
+/// assert!((decay_peak_level(0.5, 0.0) - (0.5 - PEAK_DECAY_STEP)).abs() < 1e-6);
+/// assert_eq!(decay_peak_level(0.02, 0.0), 0.0);
+/// ```
+#[must_use]
+pub fn decay_peak_level(previous: f32, incoming: f32) -> f32 {
+    let prev = if previous.is_finite() {
+        previous.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let next = if incoming.is_finite() {
+        incoming.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if next >= prev {
+        next
+    } else {
+        (prev - PEAK_DECAY_STEP).max(next).max(0.0)
+    }
+}
+
+/// Extracts a node name from a `PipeWire` `default` metadata value (`{"name":"..."}`).
+///
+/// Falls back to a trimmed non-empty raw string when the value is not JSON.
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::parse_default_metadata_node_name;
+///
+/// assert_eq!(
+///     parse_default_metadata_node_name(r#"{"name":"alsa_output.speaker"}"#),
+///     Some("alsa_output.speaker".to_owned())
+/// );
+/// assert_eq!(
+///     parse_default_metadata_node_name("alsa_input.mic"),
+///     Some("alsa_input.mic".to_owned())
+/// );
+/// assert_eq!(parse_default_metadata_node_name(""), None);
+/// ```
+#[must_use]
+pub fn parse_default_metadata_node_name(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return parsed
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Sub-tabs inside the Audio view mirroring `pavucontrol`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum AudioSubTab {
+    /// Active application playback streams (`Stream/Output/Audio`).
+    #[default]
+    Playback,
+    /// Active application recording streams (`Stream/Input/Audio`).
+    Recording,
+    /// Output devices (`Audio/Sink`).
+    Output,
+    /// Input devices (`Audio/Source`).
+    Input,
+    /// Audio card profile switcher (`PipeWire:Interface:Device`).
+    Profiles,
+}
+
+impl AudioSubTab {
+    /// Ordered list of all sub-tabs displayed inside the Audio view.
+    pub const ALL: [Self; 5] = [
+        Self::Playback,
+        Self::Recording,
+        Self::Output,
+        Self::Input,
+        Self::Profiles,
+    ];
+
+    /// Returns the human-readable label for this sub-tab.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Playback => "Playback",
+            Self::Recording => "Recording",
+            Self::Output => "Output",
+            Self::Input => "Input",
+            Self::Profiles => "Profiles",
+        }
+    }
+
+    /// Returns the [`AudioMeterScope`] matching this visible sub-tab.
+    #[must_use]
+    pub const fn meter_scope(self) -> AudioMeterScope {
+        match self {
+            Self::Playback => AudioMeterScope::Playback,
+            Self::Recording => AudioMeterScope::Recording,
+            Self::Output => AudioMeterScope::Output,
+            Self::Input => AudioMeterScope::Input,
+            Self::Profiles => AudioMeterScope::None,
+        }
+    }
+}
+
+/// Controls which `PipeWire` nodes currently have passive peak meter streams attached.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum AudioMeterScope {
+    /// No meters active (used when another top-level tab is visible).
+    #[default]
+    None,
+    /// Meter unpaused playback streams (`Stream/Output/Audio`).
+    Playback,
+    /// Meter sources feeding unpaused recording streams (`Stream/Input/Audio`).
+    Recording,
+    /// Meter output devices (`Audio/Sink`).
+    Output,
+    /// Meter input devices (`Audio/Source`).
+    Input,
+}
+
+/// Identifies a single audio target for live peak metering.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AudioMeterKey {
+    /// Output device (`Audio/Sink`) node ID.
+    Sink(u32),
+    /// Input device (`Audio/Source`) node ID.
+    Source(u32),
+    /// Playback stream (`Stream/Output/Audio`) node ID.
+    PlaybackStream(u32),
+    /// Recording stream (`Stream/Input/Audio`) node ID.
+    RecordingStream(u32),
+}
+
+/// Single output (`Audio/Sink`) or input (`Audio/Source`) device entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDeviceItem {
+    /// `PipeWire` node object ID.
+    pub id: u32,
+    /// `PipeWire` persistent `object.serial` used for `target.object` routing.
+    pub serial: u64,
+    /// Internal `node.name` used as the default-device metadata value.
+    pub name: String,
+    /// Human-readable device description.
+    pub description: String,
+    /// Active hardware route description, when reported.
+    pub active_route: Option<String>,
+    /// Current volume percentage (`0..=150`).
+    pub volume_percent: u16,
+    /// Number of audio channels reported by `PipeWire`.
+    pub channel_count: u8,
+    /// Whether the device is muted.
+    pub muted: bool,
+    /// Whether this device is currently the system default.
+    pub is_default: bool,
+    /// Parent `PipeWire:Interface:Device` card ID, when associated with a hardware/Bluetooth card.
+    pub card_id: Option<u32>,
+}
+
+/// Physical or Bluetooth audio card (`PipeWire:Interface:Device`) with selectable profiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioCardItem {
+    /// `PipeWire` device global ID.
+    pub id: u32,
+    /// Internal `device.name` (e.g. `alsa_card.*` or `bluez_card.*`).
+    pub name: String,
+    /// Human-readable card description.
+    pub description: String,
+    /// Sorted selectable audio profiles for this card.
+    pub profiles: Vec<BluetoothAudioProfile>,
+}
+
+impl AudioCardItem {
+    /// Returns the currently active profile for this card, if one is marked active.
+    #[must_use]
+    pub fn active_profile(&self) -> Option<&BluetoothAudioProfile> {
+        self.profiles.iter().find(|profile| profile.active)
+    }
+}
+
+/// Single active application playback or recording stream entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioStreamItem {
+    /// `PipeWire` node object ID.
+    pub id: u32,
+    /// `PipeWire` persistent `object.serial` used for passive peak metering.
+    pub serial: u64,
+    /// Human-readable application name.
+    pub app_name: String,
+    /// Optional stream media title (e.g. `"Playback"` or track title).
+    pub media_name: Option<String>,
+    /// Node ID of the currently linked/targeted sink or source, if known.
+    pub device_id: Option<u32>,
+    /// Current volume percentage (`0..=150`).
+    pub volume_percent: u16,
+    /// Number of audio channels reported by `PipeWire`.
+    pub channel_count: u8,
+    /// Whether the stream is muted.
+    pub muted: bool,
+    /// Whether the stream is currently idle/suspended (`!= running`).
+    pub paused: bool,
+}
+
+/// Point-in-time snapshot of the native `PipeWire` audio graph pushed to the UI.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AudioSnapshot {
+    /// Whether a live `PipeWire` connection is established.
+    pub available: bool,
+    /// Active playback application streams (`Stream/Output/Audio`).
+    pub playback_streams: Vec<AudioStreamItem>,
+    /// Active recording application streams (`Stream/Input/Audio`).
+    pub recording_streams: Vec<AudioStreamItem>,
+    /// Available output devices (`Audio/Sink`).
+    pub output_devices: Vec<AudioDeviceItem>,
+    /// Available input devices (`Audio/Source`).
+    pub input_devices: Vec<AudioDeviceItem>,
+    /// Configurable audio cards (`PipeWire:Interface:Device`) and their profiles.
+    pub cards: Vec<AudioCardItem>,
+    /// Most recent user-visible error message, if any.
+    pub error: Option<String>,
+}
+
+/// Live smoothed peak levels (`0.0..=1.0`) keyed by [`AudioMeterKey`].
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AudioLevels {
+    /// Current normalized peak intensity per metered device/stream.
+    pub peaks: std::collections::HashMap<AudioMeterKey, f32>,
+}
+
+/// Sorts audio devices stably by case-insensitive description then node ID so rows
+/// never jump beneath the cursor when switching the active default device.
+pub fn sort_audio_devices(devices: &mut [AudioDeviceItem]) {
+    devices.sort_by(|a, b| {
+        compare_ascii_case_insensitive(&a.description, &b.description).then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Sorts audio cards stably by case-insensitive description then device ID.
+pub fn sort_audio_cards(cards: &mut [AudioCardItem]) {
+    cards.sort_by(|a, b| {
+        compare_ascii_case_insensitive(&a.description, &b.description).then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Sorts audio streams: running streams first, then case-insensitive app name, then node ID.
+pub fn sort_audio_streams(streams: &mut [AudioStreamItem]) {
+    streams.sort_by(|a, b| {
+        a.paused
+            .cmp(&b.paused)
+            .then_with(|| compare_ascii_case_insensitive(&a.app_name, &b.app_name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Returns `true` for internal mixer/meter streams or passive filter-chain nodes that
+/// should be hidden from the user-facing Playback/Recording lists.
+///
+/// # Examples
+///
+/// ```
+/// use hyprcontrol::models::is_internal_audio_stream;
+///
+/// assert!(is_internal_audio_stream(Some("org.hyprcontrol"), Some("hyprcontrol-meter"), true, false));
+/// assert!(is_internal_audio_stream(None, Some("capture.rnnoise_source"), true, false));
+/// assert!(!is_internal_audio_stream(None, Some("Google Chrome"), false, true));
+/// ```
+#[must_use]
+pub fn is_internal_audio_stream(
+    app_id: Option<&str>,
+    node_name: Option<&str>,
+    is_passive: bool,
+    has_app_name: bool,
+) -> bool {
+    matches!(
+        app_id,
+        Some("org.hyprcontrol" | "org.PulseAudio.pavucontrol")
+    ) || matches!(node_name, Some("hyprcontrol-meter" | "Peak detect"))
+        || (is_passive && !has_app_name)
+}
+
+// ---------------------------------------------------------------------------
 // Backend Command & Event Channels
 // ---------------------------------------------------------------------------
 
@@ -878,17 +1138,102 @@ pub enum BackendCommand {
     },
     /// Force an immediate Bluetooth and audio profile refresh.
     BtRefresh,
-    /// Switch the `WirePlumber` audio profile for a connected Bluetooth device.
+    /// Switch the `PipeWire` audio profile for a connected Bluetooth device.
     BtSetAudioProfile {
         /// Device MAC address.
         address: String,
-        /// `WirePlumber` profile index passed to `wpctl set-profile`.
+        /// `PipeWire` profile index passed to `set_param(ParamType::Profile, ...)`.
         profile_index: u32,
     },
     /// Force an immediate battery and power profile refresh.
     BatteryRefresh,
     /// Switch the active system power profile.
     PowerProfileSet(String),
+    /// Force an immediate `PipeWire` audio snapshot refresh.
+    AudioRefresh,
+    /// Update which audio items have passive peak meter streams attached.
+    AudioSetMeterScope(AudioMeterScope),
+    /// Set volume (`0..=150%`) for an output device (`Audio/Sink`).
+    AudioSetSinkVolume {
+        /// Target sink node ID.
+        id: u32,
+        /// Volume percentage (`0..=150`).
+        volume_percent: u16,
+    },
+    /// Set mute state for an output device (`Audio/Sink`).
+    AudioSetSinkMute {
+        /// Target sink node ID.
+        id: u32,
+        /// Whether the sink should be muted.
+        muted: bool,
+    },
+    /// Set the system default output device by `node.name`.
+    AudioSetDefaultSink(String),
+    /// Set volume (`0..=150%`) for an input device (`Audio/Source`).
+    AudioSetSourceVolume {
+        /// Target source node ID.
+        id: u32,
+        /// Volume percentage (`0..=150`).
+        volume_percent: u16,
+    },
+    /// Set mute state for an input device (`Audio/Source`).
+    AudioSetSourceMute {
+        /// Target source node ID.
+        id: u32,
+        /// Whether the source should be muted.
+        muted: bool,
+    },
+    /// Set the system default input device by `node.name`.
+    AudioSetDefaultSource(String),
+    /// Set volume (`0..=150%`) for a playback application stream.
+    AudioSetPlaybackStreamVolume {
+        /// Target playback stream node ID.
+        id: u32,
+        /// Volume percentage (`0..=150`).
+        volume_percent: u16,
+    },
+    /// Set mute state for a playback application stream.
+    AudioSetPlaybackStreamMute {
+        /// Target playback stream node ID.
+        id: u32,
+        /// Whether the stream should be muted.
+        muted: bool,
+    },
+    /// Route a playback application stream to a specific output device by `object.serial`.
+    AudioMovePlaybackStream {
+        /// Target playback stream node ID.
+        stream_id: u32,
+        /// Destination sink `object.serial`.
+        sink_serial: u64,
+    },
+    /// Set volume (`0..=150%`) for a recording application stream.
+    AudioSetRecordingStreamVolume {
+        /// Target recording stream node ID.
+        id: u32,
+        /// Volume percentage (`0..=150`).
+        volume_percent: u16,
+    },
+    /// Set mute state for a recording application stream.
+    AudioSetRecordingStreamMute {
+        /// Target recording stream node ID.
+        id: u32,
+        /// Whether the stream should be muted.
+        muted: bool,
+    },
+    /// Route a recording application stream to a specific input device by `object.serial`.
+    AudioMoveRecordingStream {
+        /// Target recording stream node ID.
+        stream_id: u32,
+        /// Destination source `object.serial`.
+        source_serial: u64,
+    },
+    /// Switch the active `PipeWire` profile for an audio card (`PipeWire:Interface:Device`).
+    AudioSetCardProfile {
+        /// `PipeWire` device global ID.
+        device_id: u32,
+        /// Target `PipeWire` profile index.
+        profile_index: u32,
+    },
 }
 
 /// Events pushed from the Tokio backend runtime to the GPUI frontend.
@@ -906,6 +1251,10 @@ pub enum BackendEvent {
     BtPairingPrompt(Option<Box<PairingRequest>>),
     /// Updated Battery & Power state snapshot.
     BatteryUpdated(Box<BatterySnapshot>),
+    /// Updated native `PipeWire` audio snapshot.
+    AudioUpdated(Box<AudioSnapshot>),
+    /// Updated live peak meter levels (`0.0..=1.0`).
+    AudioLevelsUpdated(Box<AudioLevels>),
 }
 
 // ---------------------------------------------------------------------------
@@ -998,8 +1347,8 @@ mod tests {
     mod bluetooth_models {
         use crate::models::{
             BluetoothAudioProfile, BluetoothAudioState, BluetoothDeviceItem,
-            filter_bluetooth_devices, parse_wpctl_bluetooth_devices, parse_wpctl_profiles,
-            sort_bluetooth_audio_profiles, sort_bluetooth_devices,
+            filter_bluetooth_devices, parse_bluez_card_mac, sort_bluetooth_audio_profiles,
+            sort_bluetooth_devices,
         };
 
         fn dev(
@@ -1074,44 +1423,17 @@ mod tests {
         }
 
         #[test]
-        fn parses_wpctl_bluetooth_devices_filtering_non_bluez_and_invalid_macs() {
-            let output = "\
-86\talsa_card.pci-0000_00_1f.3\taudio/device
-114\tbluez_card.24_01_6f_a1_9c_b6\taudio/device
-115\tbluez_card.24_01_6F_A1_9C_B7.1\taudio/device
-116\tbluez_card.invalid_mac\taudio/device
-notnum\tbluez_card.AA_BB_CC_DD_EE_FF\taudio/device
-";
+        fn parses_bluez_card_mac_filtering_non_bluez_and_invalid_macs() {
             assert_eq!(
-                parse_wpctl_bluetooth_devices(output),
-                vec![
-                    (114, "24:01:6F:A1:9C:B6".to_owned()),
-                    (115, "24:01:6F:A1:9C:B7".to_owned()),
-                ]
+                parse_bluez_card_mac("bluez_card.24_01_6f_a1_9c_b6"),
+                Some("24:01:6F:A1:9C:B6".to_owned())
             );
-        }
-
-        #[test]
-        fn parses_wpctl_profiles_handling_active_unavailable_and_unknown_tags() {
-            let output = "\
-Profiles for device 114 (HUAWEI FreeBuds SE 5 MAX):
-   0  Off [available]  prio=0
-   131073  High Fidelity Playback (A2DP Sink, codec SBC) [available]  prio=132
- * 131076  High Fidelity Playback (A2DP Sink, codec AAC) [available]  prio=133
-   2  Digital Stereo (HDMI 2) Output [unavailable]  prio=5700
-   13  Pro Audio [unknown]  prio=1
-";
-            let profiles = parse_wpctl_profiles(output);
-            assert_eq!(profiles.len(), 5);
-            assert_eq!(profiles[0].index, 0);
-            assert_eq!(profiles[0].description, "Off");
-            assert!(profiles[0].available);
-            assert!(!profiles[0].active);
-            assert_eq!(profiles[2].index, 131_076);
-            assert!(profiles[2].active);
-            assert_eq!(profiles[2].priority, 133);
-            assert!(!profiles[3].available);
-            assert!(profiles[4].available);
+            assert_eq!(
+                parse_bluez_card_mac("bluez_card.24_01_6F_A1_9C_B7.1"),
+                Some("24:01:6F:A1:9C:B7".to_owned())
+            );
+            assert_eq!(parse_bluez_card_mac("bluez_card.invalid_mac"), None);
+            assert_eq!(parse_bluez_card_mac("alsa_card.pci-0000_00_1f.3"), None);
         }
 
         #[test]
@@ -1202,6 +1524,174 @@ Profiles for device 114 (HUAWEI FreeBuds SE 5 MAX):
                 parse_asusctl_profile_list(output),
                 vec!["Quiet", "Balanced", "Performance"]
             );
+        }
+    }
+
+    mod audio_models {
+        use crate::models::{
+            AudioCardItem, AudioDeviceItem, AudioStreamItem, BluetoothAudioProfile,
+            PEAK_DECAY_STEP, decay_peak_level, is_internal_audio_stream,
+            parse_default_metadata_node_name, percent_to_pipewire_linear,
+            pipewire_linear_to_percent, sort_audio_cards, sort_audio_devices, sort_audio_streams,
+        };
+
+        #[test]
+        fn converts_cubic_pipewire_volume_both_ways() {
+            assert_eq!(pipewire_linear_to_percent(-1.0), 0);
+            assert_eq!(pipewire_linear_to_percent(f32::NAN), 0);
+            assert_eq!(pipewire_linear_to_percent(0.0), 0);
+            assert_eq!(pipewire_linear_to_percent(0.512), 80);
+            assert_eq!(pipewire_linear_to_percent(1.0), 100);
+            assert_eq!(pipewire_linear_to_percent(3.375), 150);
+            assert_eq!(pipewire_linear_to_percent(9.0), 150);
+
+            assert!((percent_to_pipewire_linear(0) - 0.0).abs() < 1e-6);
+            assert!((percent_to_pipewire_linear(80) - 0.512).abs() < 1e-4);
+            assert!((percent_to_pipewire_linear(100) - 1.0).abs() < 1e-6);
+            assert!((percent_to_pipewire_linear(150) - 3.375).abs() < 1e-4);
+            assert!((percent_to_pipewire_linear(200) - 3.375).abs() < 1e-4);
+        }
+
+        #[test]
+        fn decays_peak_levels_with_instant_attack() {
+            assert!((decay_peak_level(0.1, 0.9) - 0.9).abs() < 1e-6);
+            assert!((decay_peak_level(0.5, 0.2) - (0.5 - PEAK_DECAY_STEP)).abs() < 1e-6);
+            assert_eq!(decay_peak_level(0.02, 0.0), 0.0);
+            assert_eq!(decay_peak_level(f32::NAN, 0.0), 0.0);
+        }
+
+        #[test]
+        fn parses_default_metadata_json_and_raw_strings() {
+            assert_eq!(
+                parse_default_metadata_node_name(r#"{"name":"alsa_output.speaker"}"#),
+                Some("alsa_output.speaker".to_owned())
+            );
+            assert_eq!(
+                parse_default_metadata_node_name("alsa_input.mic"),
+                Some("alsa_input.mic".to_owned())
+            );
+            assert_eq!(parse_default_metadata_node_name("   "), None);
+        }
+
+        #[test]
+        fn sorts_devices_stably_by_description_and_id() {
+            let mut devs = vec![
+                AudioDeviceItem {
+                    id: 9,
+                    serial: 9,
+                    name: "b".to_owned(),
+                    description: "Speaker".to_owned(),
+                    active_route: None,
+                    volume_percent: 100,
+                    channel_count: 2,
+                    muted: false,
+                    is_default: true,
+                    card_id: None,
+                },
+                AudioDeviceItem {
+                    id: 4,
+                    serial: 4,
+                    name: "a".to_owned(),
+                    description: "hdmi 1".to_owned(),
+                    active_route: None,
+                    volume_percent: 100,
+                    channel_count: 2,
+                    muted: false,
+                    is_default: false,
+                    card_id: None,
+                },
+            ];
+            sort_audio_devices(&mut devs);
+            let ids: Vec<u32> = devs.iter().map(|d| d.id).collect();
+            assert_eq!(ids, vec![4, 9]);
+        }
+
+        #[test]
+        fn sorts_audio_cards_and_finds_active_profile() {
+            let mut cards = vec![
+                AudioCardItem {
+                    id: 87,
+                    name: "alsa_card.pci-0000_01_00.1".to_owned(),
+                    description: "AD107 HDMI".to_owned(),
+                    profiles: vec![BluetoothAudioProfile {
+                        index: 1,
+                        description: "Digital Stereo".to_owned(),
+                        active: true,
+                        available: true,
+                        priority: 5900,
+                    }],
+                },
+                AudioCardItem {
+                    id: 84,
+                    name: "alsa_card.pci-0000_00_1f.3".to_owned(),
+                    description: "600/700 Series HD Audio".to_owned(),
+                    profiles: Vec::new(),
+                },
+            ];
+            sort_audio_cards(&mut cards);
+            let ids: Vec<u32> = cards.iter().map(|c| c.id).collect();
+            assert_eq!(ids, vec![84, 87]);
+            assert_eq!(cards[1].active_profile().map(|p| p.index), Some(1));
+            assert_eq!(cards[0].active_profile(), None);
+        }
+
+        #[test]
+        fn sorts_streams_running_first_then_app_name() {
+            let mut streams = vec![
+                AudioStreamItem {
+                    id: 3,
+                    serial: 3,
+                    app_name: "Alpha".to_owned(),
+                    media_name: None,
+                    device_id: None,
+                    volume_percent: 100,
+                    channel_count: 2,
+                    muted: false,
+                    paused: true,
+                },
+                AudioStreamItem {
+                    id: 2,
+                    serial: 2,
+                    app_name: "Zeta".to_owned(),
+                    media_name: None,
+                    device_id: None,
+                    volume_percent: 100,
+                    channel_count: 2,
+                    muted: false,
+                    paused: false,
+                },
+            ];
+            sort_audio_streams(&mut streams);
+            let ids: Vec<u32> = streams.iter().map(|s| s.id).collect();
+            assert_eq!(ids, vec![2, 3]);
+        }
+
+        #[test]
+        fn filters_internal_audio_streams() {
+            assert!(is_internal_audio_stream(
+                Some("org.hyprcontrol"),
+                Some("hyprcontrol-meter"),
+                true,
+                false
+            ));
+            assert!(is_internal_audio_stream(
+                None,
+                Some("Peak detect"),
+                false,
+                true
+            ));
+            assert!(is_internal_audio_stream(
+                None,
+                Some("capture.rnnoise_source"),
+                true,
+                false
+            ));
+            assert!(!is_internal_audio_stream(
+                None,
+                Some("Google Chrome"),
+                false,
+                true
+            ));
         }
     }
 }

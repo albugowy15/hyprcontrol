@@ -1,5 +1,6 @@
-//! Dedicated Tokio backend runtime hosting Wi-Fi, Bluetooth, Battery, and IPC workers.
+//! Dedicated Tokio backend runtime hosting Wi-Fi, Bluetooth, Battery, Audio, and IPC workers.
 
+pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 pub mod traits;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
+use crate::backend::audio::{AudioCommand, PipeWireAudioProfileProvider, run_audio_worker};
 use crate::backend::battery::{BatteryCommand, run_battery_worker};
 use crate::backend::bluetooth::{BluetoothCommand, run_bluetooth_worker};
 use crate::backend::traits::{BackendClient, BackendError};
@@ -74,6 +76,7 @@ impl BackendHandle {
         let (wifi_tx, wifi_rx) = mpsc::unbounded_channel::<WifiCommand>();
         let (bt_tx, bt_rx) = mpsc::unbounded_channel::<BluetoothCommand>();
         let (bat_tx, bat_rx) = mpsc::unbounded_channel::<BatteryCommand>();
+        let (audio_tx, audio_rx) = mpsc::unbounded_channel::<AudioCommand>();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let socket_guard = {
@@ -91,8 +94,19 @@ impl BackendHandle {
             }
         };
 
+        let bt_audio_profiles = Arc::new(PipeWireAudioProfileProvider::new(audio_tx.clone()));
+        runtime.spawn(run_audio_worker(
+            audio_rx,
+            event_tx.clone(),
+            shutdown_rx.clone(),
+        ));
         runtime.spawn(run_wifi_worker(wifi_rx, event_tx.clone()));
-        runtime.spawn(run_bluetooth_worker(bt_rx, event_tx.clone(), shutdown_rx));
+        runtime.spawn(run_bluetooth_worker(
+            bt_audio_profiles,
+            bt_rx,
+            event_tx.clone(),
+            shutdown_rx,
+        ));
         runtime.spawn(run_battery_worker(bat_rx, event_tx));
 
         runtime.spawn(async move {
@@ -162,6 +176,71 @@ impl BackendHandle {
                     }
                     BackendCommand::PowerProfileSet(profile) => {
                         let _ = bat_tx.send(BatteryCommand::SetProfile(profile));
+                    }
+                    BackendCommand::AudioRefresh => {
+                        let _ = audio_tx.send(AudioCommand::Refresh);
+                    }
+                    BackendCommand::AudioSetMeterScope(scope) => {
+                        let _ = audio_tx.send(AudioCommand::SetMeterScope(scope));
+                    }
+                    BackendCommand::AudioSetSinkVolume { id, volume_percent } => {
+                        let _ = audio_tx.send(AudioCommand::SetSinkVolume { id, volume_percent });
+                    }
+                    BackendCommand::AudioSetSinkMute { id, muted } => {
+                        let _ = audio_tx.send(AudioCommand::SetSinkMute { id, muted });
+                    }
+                    BackendCommand::AudioSetDefaultSink(name) => {
+                        let _ = audio_tx.send(AudioCommand::SetDefaultSink(name));
+                    }
+                    BackendCommand::AudioSetSourceVolume { id, volume_percent } => {
+                        let _ = audio_tx.send(AudioCommand::SetSourceVolume { id, volume_percent });
+                    }
+                    BackendCommand::AudioSetSourceMute { id, muted } => {
+                        let _ = audio_tx.send(AudioCommand::SetSourceMute { id, muted });
+                    }
+                    BackendCommand::AudioSetDefaultSource(name) => {
+                        let _ = audio_tx.send(AudioCommand::SetDefaultSource(name));
+                    }
+                    BackendCommand::AudioSetPlaybackStreamVolume { id, volume_percent } => {
+                        let _ = audio_tx
+                            .send(AudioCommand::SetPlaybackStreamVolume { id, volume_percent });
+                    }
+                    BackendCommand::AudioSetPlaybackStreamMute { id, muted } => {
+                        let _ = audio_tx.send(AudioCommand::SetPlaybackStreamMute { id, muted });
+                    }
+                    BackendCommand::AudioMovePlaybackStream {
+                        stream_id,
+                        sink_serial,
+                    } => {
+                        let _ = audio_tx.send(AudioCommand::MovePlaybackStream {
+                            stream_id,
+                            sink_serial,
+                        });
+                    }
+                    BackendCommand::AudioSetRecordingStreamVolume { id, volume_percent } => {
+                        let _ = audio_tx
+                            .send(AudioCommand::SetRecordingStreamVolume { id, volume_percent });
+                    }
+                    BackendCommand::AudioSetRecordingStreamMute { id, muted } => {
+                        let _ = audio_tx.send(AudioCommand::SetRecordingStreamMute { id, muted });
+                    }
+                    BackendCommand::AudioMoveRecordingStream {
+                        stream_id,
+                        source_serial,
+                    } => {
+                        let _ = audio_tx.send(AudioCommand::MoveRecordingStream {
+                            stream_id,
+                            source_serial,
+                        });
+                    }
+                    BackendCommand::AudioSetCardProfile {
+                        device_id,
+                        profile_index,
+                    } => {
+                        let _ = audio_tx.send(AudioCommand::SetCardProfile {
+                            device_id,
+                            profile_index,
+                        });
                     }
                 }
             }

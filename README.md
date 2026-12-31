@@ -4,7 +4,7 @@
 
 **A lightweight, native Linux Wayland/Hyprland system control center built with Rust and GPUI.**
 
-Manage Wi-Fi, Bluetooth, and Battery & Power in one sharp, minimal, keyboard-friendly window.
+Manage Wi-Fi, Bluetooth, Battery & Power, and Audio in one sharp, minimal, keyboard-friendly window.
 
 [![Check](https://github.com/albugowy15/hyprcontrol/actions/workflows/check.yml/badge.svg)](https://github.com/albugowy15/hyprcontrol/actions/workflows/check.yml)
 [![Latest Release](https://img.shields.io/github/v/release/albugowy15/hyprcontrol?label=release)](https://github.com/albugowy15/hyprcontrol/releases)
@@ -17,7 +17,7 @@ Manage Wi-Fi, Bluetooth, and Battery & Power in one sharp, minimal, keyboard-fri
 
 ## Features
 
-HyprControl is a unified system control center for managing network, Bluetooth, and battery & power settings in one place.
+HyprControl is a unified system control center for managing network, Bluetooth, battery & power, and native PipeWire audio settings in one place.
 
 ### Wi-Fi
 - Toggle Wi-Fi power on or off with automatic scanning on startup and tab switch (`Ctrl+R` to rescan anytime).
@@ -29,12 +29,20 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 - Toggle Bluetooth power and discoverability, and scan for nearby devices with an automatic 20-second scan stop.
 - Organized device list grouped into **Connected** (with battery level when available), **Paired**, and **Available** devices, plus a toggle to show or hide unnamed devices.
 - Built-in pairing dialogs supporting passkey confirmation, pairing authorization, PIN/passkey entry, and code display.
-- Switch audio profiles (e.g. A2DP codecs, HSP/HFP, Off) for connected Bluetooth audio devices via WirePlumber (`wpctl`).
+- Switch audio profiles (e.g. A2DP codecs, HSP/HFP, Off) for connected Bluetooth audio devices directly via native PipeWire.
 
 ### Battery & Power
 - Live battery percentage, charging status, estimated remaining time (shown when available), and charge progress bar.
 - Battery health overview showing **Health**, **Capacity**, **Cycles**, and **Charge Limit**.
 - Performance profile switcher (**Quiet**, **Balanced**, **Performance**) with automatic system backend detection and AC/Battery default profile info when supported.
+
+### Audio (Native PipeWire)
+- Five sub-tabs (**Playback**, **Recording**, **Output**, **Input**, **Profiles**) backed directly by `libpipewire-0.3` with zero `pipewire-pulse` or `pactl` dependency.
+- Route active playback and recording applications to any available speaker or microphone device via floating dropdown menus.
+- Mark and switch the active default output and input devices with `ACTIVE` highlights and stable ordering.
+- Switch audio card profiles (for ALSA and Bluetooth cards, including cards currently set to `Off`) from the **Profiles** sub-tab or the **Profile** button on Output/Input device cards.
+- Per-device and per-application `0–150%` volume sliders (with `100%` reference tick, amber boost zone above `100%`, click & drag support) and mute toggles.
+- Live peak level visualizer bars scoped strictly to the currently visible Audio sub-tab (torn down automatically when switching away).
 
 ### Shell & UX
 - **Single-instance focus**: launching HyprControl while already open pulls the existing window to your active Hyprland workspace, focuses it, and switches directly to the requested tab.
@@ -43,11 +51,55 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 
 ## Requirements
 
-- **OS / Display Server**: Linux (`x86_64`), Wayland (Hyprland recommended).
-- **Runtime Daemons**: `NetworkManager`, `BlueZ` (`bluetoothd`), `UPower`.
-- **Optional Runtime Tools**: `wpctl` (`wireplumber`) for Bluetooth audio profile switching; `asusctl` (`asusd`) or `power-profiles-daemon` for performance profiles; `nm-connection-editor` for editing Wi-Fi connections.
-- **Runtime Libraries**: `wayland`, `libxkbcommon`, `fontconfig`, `freetype`.
-- **Font**: `JetBrainsMono Nerd Font` (recommended).
+### Tested Environment
+
+HyprControl is developed and tested on the following environment:
+
+- **OS**: Arch Linux (`x86_64`, kernel `7.3.11-arch1-2`)
+- **Display Server**: Wayland `1.26.0`
+- **Compositor**: Hyprland `0.57.2`
+- **Toolchain**: Rust / Cargo `1.101.0` (Rust 2024 edition)
+- **Font**: `JetBrainsMono Nerd Font` (recommended)
+
+### Runtime Daemons
+
+| Dependency | Minimum Version | Tested Version (Arch Linux) | Purpose |
+| --- | --- | --- | --- |
+| `NetworkManager` | `>= 1.30` | `1.58.1` | Wi-Fi scanning, connections, and radio toggle |
+| `BlueZ` (`bluetoothd`) | `>= 5.50` | `5.88` | Bluetooth adapter, device discovery, and pairing |
+| `UPower` | `>= 0.99` | `1.91.6` | Battery telemetry |
+| `PipeWire` | `>= 0.3` | `1.6.12` | Native audio control, routing, profiles, and peak metering |
+| `WirePlumber` *(recommended)* | `>= 0.5` | `0.5.21` | Session management & persistent default devices/routes |
+
+### Runtime Libraries
+
+| Library | Minimum Version | Tested Version (Arch Linux) |
+| --- | --- | --- |
+| `wayland` (`wayland-client`) | `>= 1.20` | `1.26.0` |
+| `libxkbcommon` | `>= 1.0` | `1.13.3` |
+| `fontconfig` | `>= 2.13` | `2.19.0` |
+| `freetype2` | `>= 2.10` | `2.15.0` |
+| `libpipewire-0.3` | `>= 0.3` | `1.6.12` |
+
+### Build Dependencies (from source)
+
+| Dependency | Minimum Version | Tested Version (Arch Linux) |
+| --- | --- | --- |
+| `rustc` / `cargo` | `>= 1.85` *(Rust 2024 edition)* | `1.101.0` |
+| `pkgconf` / `pkg-config` | `>= 1.8` | `3.0.11` |
+| `clang` / `libclang` | `>= 9.0` *(required by `bindgen`)* | `23.1.7` |
+| `libpipewire-0.3` headers | `>= 0.3` | `1.6.12` |
+| `libspa-0.2` headers | `>= 0.2` | `0.2` |
+
+### Optional Runtime Tools
+
+| Tool | Tested Version (Arch Linux) | Purpose |
+| --- | --- | --- |
+| `asusctl` (`asusd`) | `6.5.0` | Performance profile switching on ASUS laptops |
+| `power-profiles-daemon` | — | Fallback performance profile switching on non-ASUS hardware |
+| `nm-connection-editor` | `1.36.0` | Editing advanced/enterprise Wi-Fi connections |
+
+> **Other Linux Distributions**: If you are running Debian/Ubuntu, Fedora, NixOS, openSUSE, or another distribution, make sure **all required runtime daemons and shared libraries** above (plus their `-dev` / `-devel` headers and `libclang` when building from source) are installed at or above the listed minimum versions. If your distribution ships older shared library ABIs than the prebuilt release binary, build HyprControl from source instead.
 
 ## Installation
 
@@ -87,10 +139,10 @@ Install build dependencies first:
 
 ```sh
 # Arch Linux
-sudo pacman -S pkgconf libxkbcommon wayland fontconfig freetype2
+sudo pacman -S pkgconf clang pipewire libxkbcommon wayland fontconfig freetype2
 
 # Debian / Ubuntu
-sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev
+sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev
 ```
 
 Then build and install with Cargo (Rust 2024 edition):
@@ -108,6 +160,7 @@ hyprcontrol                  # opens on Wi-Fi tab
 hyprcontrol --tab wifi       # opens or switches to Wi-Fi tab
 hyprcontrol --tab bluetooth  # opens or switches to Bluetooth tab
 hyprcontrol --tab battery    # opens or switches to Battery & Power tab
+hyprcontrol --tab audio      # opens or switches to Audio tab
 ```
 
 ## Keyboard Shortcuts
@@ -117,6 +170,7 @@ hyprcontrol --tab battery    # opens or switches to Battery & Power tab
 | `1` | Switch to Wi-Fi tab |
 | `2` | Switch to Bluetooth tab |
 | `3` | Switch to Battery tab |
+| `4` | Switch to Audio tab |
 | `Ctrl+R` | Rescan / refresh active tab |
 | `Esc` | Dismiss open modal/dropdown, or close window |
 | `Ctrl+Q` | Quit HyprControl |
@@ -135,6 +189,9 @@ hyprcontrol --tab battery    # opens or switches to Battery & Power tab
 },
 "battery": {
   "on-click": "hyprcontrol --tab battery"
+},
+"wireplumber": {
+  "on-click": "hyprcontrol --tab audio"
 },
 "custom/asus-profile": {
   "on-click": "asusctl profile next",

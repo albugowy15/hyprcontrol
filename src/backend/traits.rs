@@ -8,8 +8,9 @@ use thiserror::Error;
 
 use crate::ipc::IpcError;
 use crate::models::{
-    BackendCommand, BackendEvent, BatteryMetrics, BluetoothAudioState, BluetoothSnapshot,
-    PairingDecision, PowerProfileBackendKind, PowerProfileState, WifiSnapshot,
+    AudioMeterScope, AudioSnapshot, BackendCommand, BackendEvent, BatteryMetrics,
+    BluetoothAudioState, BluetoothSnapshot, PairingDecision, PowerProfileBackendKind,
+    PowerProfileState, WifiSnapshot,
 };
 
 /// Errors produced by the Wi-Fi backend adapter or service.
@@ -48,6 +49,17 @@ pub enum BatteryError {
     Profile(String),
 }
 
+/// Errors produced by the native `PipeWire` audio backend.
+#[derive(Debug, Error)]
+pub enum AudioError {
+    /// Failed to connect to `PipeWire` or initialize the main loop.
+    #[error("PipeWire unavailable: {0}")]
+    Unavailable(String),
+    /// A `PipeWire` audio control operation failed.
+    #[error("audio operation failed: {0}")]
+    Operation(String),
+}
+
 /// Top-level error type returned across the backend boundary.
 #[derive(Debug, Error)]
 pub enum BackendError {
@@ -60,6 +72,9 @@ pub enum BackendError {
     /// Battery or power profile subsystem error.
     #[error(transparent)]
     Battery(#[from] BatteryError),
+    /// Native `PipeWire` audio subsystem error.
+    #[error(transparent)]
+    Audio(#[from] AudioError),
     /// Single-instance IPC error.
     #[error(transparent)]
     Ipc(#[from] IpcError),
@@ -251,6 +266,170 @@ pub trait BackendClient: Send + Sync + 'static {
     fn set_power_profile(&self, profile: String) -> Result<(), BackendError> {
         self.send(BackendCommand::PowerProfileSet(profile))
     }
+
+    /// Requests an immediate `PipeWire` audio refresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_refresh(&self) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioRefresh)
+    }
+
+    /// Updates which audio nodes have passive peak meter streams attached.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_meter_scope(&self, scope: AudioMeterScope) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetMeterScope(scope))
+    }
+
+    /// Sets volume (`0..=150%`) for an output device (`Audio/Sink`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_sink_volume(&self, id: u32, volume_percent: u16) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetSinkVolume { id, volume_percent })
+    }
+
+    /// Sets mute state for an output device (`Audio/Sink`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_sink_mute(&self, id: u32, muted: bool) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetSinkMute { id, muted })
+    }
+
+    /// Sets the system default output device by `node.name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_default_sink(&self, name: String) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetDefaultSink(name))
+    }
+
+    /// Sets volume (`0..=150%`) for an input device (`Audio/Source`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_source_volume(&self, id: u32, volume_percent: u16) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetSourceVolume { id, volume_percent })
+    }
+
+    /// Sets mute state for an input device (`Audio/Source`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_source_mute(&self, id: u32, muted: bool) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetSourceMute { id, muted })
+    }
+
+    /// Sets the system default input device by `node.name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_default_source(&self, name: String) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetDefaultSource(name))
+    }
+
+    /// Sets volume (`0..=150%`) for a playback application stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_playback_stream_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetPlaybackStreamVolume { id, volume_percent })
+    }
+
+    /// Sets mute state for a playback application stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_playback_stream_mute(&self, id: u32, muted: bool) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetPlaybackStreamMute { id, muted })
+    }
+
+    /// Moves a playback stream to the output device with `sink_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_move_playback_stream(
+        &self,
+        stream_id: u32,
+        sink_serial: u64,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioMovePlaybackStream {
+            stream_id,
+            sink_serial,
+        })
+    }
+
+    /// Sets volume (`0..=150%`) for a recording application stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_recording_stream_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetRecordingStreamVolume { id, volume_percent })
+    }
+
+    /// Sets mute state for a recording application stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_recording_stream_mute(&self, id: u32, muted: bool) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetRecordingStreamMute { id, muted })
+    }
+
+    /// Moves a recording stream to the input device with `source_serial`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_move_recording_stream(
+        &self,
+        stream_id: u32,
+        source_serial: u64,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioMoveRecordingStream {
+            stream_id,
+            source_serial,
+        })
+    }
+
+    /// Switches the active `PipeWire` profile for an audio card.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command channel is closed.
+    fn audio_set_card_profile(
+        &self,
+        device_id: u32,
+        profile_index: u32,
+    ) -> Result<(), BackendError> {
+        self.send(BackendCommand::AudioSetCardProfile {
+            device_id,
+            profile_index,
+        })
+    }
 }
 
 /// Low-level Wi-Fi operations abstracted for testability.
@@ -349,6 +528,105 @@ pub trait PowerProfileProvider: Send + Sync {
 
     /// Switches the active profile to `profile`.
     fn set_profile(&self, profile: &str) -> impl Future<Output = Result<(), BackendError>> + Send;
+}
+
+/// Low-level native `PipeWire` audio operations abstracted for testability.
+pub trait AudioAdapter: Send + Sync {
+    /// Reads the current audio graph snapshot.
+    fn snapshot(&self) -> impl Future<Output = Result<AudioSnapshot, BackendError>> + Send;
+
+    /// Updates the active peak metering scope.
+    fn set_meter_scope(
+        &self,
+        scope: AudioMeterScope,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets volume (`0..=150%`) for an output device.
+    fn set_sink_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets mute state for an output device.
+    fn set_sink_mute(
+        &self,
+        id: u32,
+        muted: bool,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets the system default output device by `node.name`.
+    fn set_default_sink(&self, name: &str)
+    -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets volume (`0..=150%`) for an input device.
+    fn set_source_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets mute state for an input device.
+    fn set_source_mute(
+        &self,
+        id: u32,
+        muted: bool,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets the system default input device by `node.name`.
+    fn set_default_source(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets volume (`0..=150%`) for a playback stream.
+    fn set_playback_stream_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets mute state for a playback stream.
+    fn set_playback_stream_mute(
+        &self,
+        id: u32,
+        muted: bool,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Routes a playback stream to the sink with `sink_serial`.
+    fn move_playback_stream(
+        &self,
+        stream_id: u32,
+        sink_serial: u64,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets volume (`0..=150%`) for a recording stream.
+    fn set_recording_stream_volume(
+        &self,
+        id: u32,
+        volume_percent: u16,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Sets mute state for a recording stream.
+    fn set_recording_stream_mute(
+        &self,
+        id: u32,
+        muted: bool,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Routes a recording stream to the source with `source_serial`.
+    fn move_recording_stream(
+        &self,
+        stream_id: u32,
+        source_serial: u64,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
+
+    /// Switches the active `PipeWire` profile for an audio card (`PipeWire:Interface:Device`).
+    fn set_card_profile(
+        &self,
+        device_id: u32,
+        profile_index: u32,
+    ) -> impl Future<Output = Result<(), BackendError>> + Send;
 }
 
 /// In-memory [`BackendClient`] recording sent commands and exposing an event injector.

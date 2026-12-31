@@ -12,6 +12,7 @@ use gpui::{
 use crate::backend::traits::BackendClient;
 use crate::cli::ActiveTab;
 use crate::models::BackendEvent;
+use crate::ui::audio_view::AudioView;
 use crate::ui::battery_view::BatteryView;
 use crate::ui::bluetooth_view::BluetoothView;
 use crate::ui::components::{ErrorToastEvent, error_toast};
@@ -37,11 +38,13 @@ pub struct HyprControlApp<B: BackendClient> {
     wifi: Entity<WifiView<B>>,
     bluetooth: Entity<BluetoothView<B>>,
     battery: Entity<BatteryView<B>>,
+    audio: Entity<AudioView<B>>,
     toasts: Vec<ErrorToast>,
     next_toast_id: u64,
     last_wifi_error: Option<String>,
     last_bt_error: Option<String>,
     last_battery_error: Option<String>,
+    last_audio_error: Option<String>,
     _toast_subs: Vec<Subscription>,
     _event_task: Task<()>,
 }
@@ -63,7 +66,12 @@ impl<B: BackendClient> HyprControlApp<B> {
         let wifi = cx.new(|cx| WifiView::new(Arc::clone(&backend), cx));
         let bluetooth = cx.new(|cx| BluetoothView::new(Arc::clone(&backend), cx));
         let battery = cx.new(|_cx| BatteryView::new(Arc::clone(&backend)));
+        let audio = cx.new(|_cx| AudioView::new(Arc::clone(&backend)));
         let focus_handle = cx.focus_handle();
+
+        if initial_tab == ActiveTab::Audio {
+            audio.update(cx, |view, cx| view.set_tab_active(true, cx));
+        }
 
         let toast_subs = vec![
             cx.subscribe(&wifi, |this, _view, ErrorToastEvent(msg), cx| {
@@ -73,6 +81,9 @@ impl<B: BackendClient> HyprControlApp<B> {
                 this.push_error_toast(msg, cx);
             }),
             cx.subscribe(&battery, |this, _view, ErrorToastEvent(msg), cx| {
+                this.push_error_toast(msg, cx);
+            }),
+            cx.subscribe(&audio, |this, _view, ErrorToastEvent(msg), cx| {
                 this.push_error_toast(msg, cx);
             }),
         ];
@@ -96,11 +107,13 @@ impl<B: BackendClient> HyprControlApp<B> {
             wifi,
             bluetooth,
             battery,
+            audio,
             toasts: Vec::new(),
             next_toast_id: 0,
             last_wifi_error: None,
             last_bt_error: None,
             last_battery_error: None,
+            last_audio_error: None,
             _toast_subs: toast_subs,
             _event_task: event_task,
         }
@@ -168,15 +181,7 @@ impl<B: BackendClient> HyprControlApp<B> {
         match event {
             BackendEvent::FocusAndSwitchTab(tab) => {
                 if let Some(next_tab) = tab {
-                    self.active_tab = next_tab;
-                    match next_tab {
-                        ActiveTab::Wifi => self.wifi.update(cx, WifiView::trigger_refresh),
-                        ActiveTab::Bluetooth => {
-                            self.bluetooth
-                                .update(cx, BluetoothView::trigger_audio_refresh);
-                        }
-                        ActiveTab::Battery => {}
-                    }
+                    self.switch_tab(next_tab, cx);
                 }
                 window.activate_window();
                 cx.notify();
@@ -220,12 +225,34 @@ impl<B: BackendClient> HyprControlApp<B> {
                     view.apply_snapshot(*snapshot, cx);
                 });
             }
+            BackendEvent::AudioUpdated(snapshot) => {
+                if let Some(msg) =
+                    Self::sync_backend_error(&mut self.last_audio_error, snapshot.error.as_deref())
+                {
+                    self.push_error_toast(&msg, cx);
+                }
+                self.audio.update(cx, |view, cx| {
+                    view.apply_snapshot(*snapshot, cx);
+                });
+            }
+            BackendEvent::AudioLevelsUpdated(levels) => {
+                if self.active_tab == ActiveTab::Audio {
+                    self.audio.update(cx, |view, cx| {
+                        view.apply_levels(*levels, cx);
+                    });
+                }
+            }
         }
     }
 
     fn switch_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
+            let was_audio = self.active_tab == ActiveTab::Audio;
             self.active_tab = tab;
+            if was_audio && tab != ActiveTab::Audio {
+                self.audio
+                    .update(cx, |view, cx| view.set_tab_active(false, cx));
+            }
             match tab {
                 ActiveTab::Wifi => self.wifi.update(cx, WifiView::trigger_refresh),
                 ActiveTab::Bluetooth => {
@@ -233,6 +260,10 @@ impl<B: BackendClient> HyprControlApp<B> {
                         .update(cx, BluetoothView::trigger_audio_refresh);
                 }
                 ActiveTab::Battery => {}
+                ActiveTab::Audio => {
+                    self.audio
+                        .update(cx, |view, cx| view.set_tab_active(true, cx));
+                }
             }
             cx.notify();
         }
@@ -256,6 +287,7 @@ impl<B: BackendClient> HyprControlApp<B> {
                 ActiveTab::Wifi => self.wifi.update(cx, WifiView::trigger_refresh),
                 ActiveTab::Bluetooth => self.bluetooth.update(cx, BluetoothView::trigger_refresh),
                 ActiveTab::Battery => self.battery.update(cx, BatteryView::trigger_refresh),
+                ActiveTab::Audio => self.audio.update(cx, AudioView::trigger_refresh),
             }
             return;
         }
@@ -276,6 +308,13 @@ impl<B: BackendClient> HyprControlApp<B> {
                     open
                 }
                 ActiveTab::Battery => false,
+                ActiveTab::Audio => {
+                    let open = self.audio.read(cx).has_open_overlay();
+                    if open {
+                        self.audio.update(cx, AudioView::dismiss_overlay);
+                    }
+                    open
+                }
             };
             if !dismissed {
                 cx.quit();
@@ -385,6 +424,7 @@ impl<B: BackendClient> Render for HyprControlApp<B> {
             ActiveTab::Wifi => self.wifi.clone().into_any_element(),
             ActiveTab::Bluetooth => self.bluetooth.clone().into_any_element(),
             ActiveTab::Battery => self.battery.clone().into_any_element(),
+            ActiveTab::Audio => self.audio.clone().into_any_element(),
         };
 
         let mut root = div()

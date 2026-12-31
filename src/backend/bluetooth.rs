@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
@@ -20,10 +19,8 @@ use crate::backend::traits::{
     BackendError, BluetoothAdapter, BluetoothAudioProfileProvider, BluetoothError,
 };
 use crate::models::{
-    BackendEvent, BluetoothAdapterState, BluetoothAudioState, BluetoothDeviceItem,
-    BluetoothSnapshot, PairingDecision, PairingPromptKind, PairingRequest,
-    parse_wpctl_bluetooth_devices, parse_wpctl_profiles, sort_bluetooth_audio_profiles,
-    sort_bluetooth_devices,
+    BackendEvent, BluetoothAdapterState, BluetoothDeviceItem, BluetoothSnapshot, PairingDecision,
+    PairingPromptKind, PairingRequest, sort_bluetooth_devices,
 };
 
 /// Automatic discovery stop timeout in seconds.
@@ -45,10 +42,6 @@ const IFACE_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const IFACE_OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
 static NEXT_AGENT_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Delay after `wpctl set-profile` so PipeWire/WirePlumber finishes activating
-/// the new profile before we re-query it.
-const AUDIO_PROFILE_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
 /// Internal command subset routed to [`BluetoothService`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,11 +69,11 @@ pub enum BluetoothCommand {
     },
     /// Refresh Bluetooth devices and audio profiles immediately.
     Refresh,
-    /// Switch the `WirePlumber` audio profile for a connected Bluetooth device.
+    /// Switch the `PipeWire` audio profile for a connected Bluetooth device.
     SetAudioProfile {
         /// Device MAC address.
         address: String,
-        /// `WirePlumber` profile index passed to `wpctl set-profile`.
+        /// `PipeWire` profile index passed to `set_param(ParamType::Profile, ...)`.
         profile_index: u32,
     },
 }
@@ -818,90 +811,6 @@ impl BluetoothAdapter for BluezBluetoothAdapter {
 }
 
 // ---------------------------------------------------------------------------
-// WirePlumber Audio Profile Provider (`wpctl`)
-// ---------------------------------------------------------------------------
-
-/// Production [`BluetoothAudioProfileProvider`] backed strictly by `wpctl`.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct WpctlAudioProfileProvider;
-
-impl BluetoothAudioProfileProvider for WpctlAudioProfileProvider {
-    async fn list_device_profiles(
-        &self,
-    ) -> Result<HashMap<String, BluetoothAudioState>, BackendError> {
-        let output = Command::new("wpctl")
-            .args(["list", "audio", "devices"])
-            .output()
-            .await
-            .map_err(|err| BluetoothError::Operation(format!("failed to run wpctl: {err}")))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(BluetoothError::Operation(format!(
-                "wpctl list audio devices failed: {}",
-                stderr.trim()
-            ))
-            .into());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let bt_devices = parse_wpctl_bluetooth_devices(&stdout);
-        let mut profiles_by_mac = HashMap::with_capacity(bt_devices.len());
-
-        for (device_id, mac) in bt_devices {
-            let Ok(prof_output) = Command::new("wpctl")
-                .args(["get-profile", &device_id.to_string()])
-                .output()
-                .await
-            else {
-                continue;
-            };
-            if !prof_output.status.success() {
-                continue;
-            }
-            let prof_stdout = String::from_utf8_lossy(&prof_output.stdout);
-            let mut profiles = parse_wpctl_profiles(&prof_stdout);
-            if profiles.is_empty() {
-                continue;
-            }
-            sort_bluetooth_audio_profiles(&mut profiles);
-            profiles_by_mac.insert(
-                mac,
-                BluetoothAudioState {
-                    device_id,
-                    profiles,
-                },
-            );
-        }
-
-        Ok(profiles_by_mac)
-    }
-
-    async fn set_profile(&self, device_id: u32, profile_index: u32) -> Result<(), BackendError> {
-        let output = Command::new("wpctl")
-            .args([
-                "set-profile",
-                &device_id.to_string(),
-                &profile_index.to_string(),
-            ])
-            .output()
-            .await
-            .map_err(|err| BluetoothError::Operation(format!("failed to run wpctl: {err}")))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = stderr.trim();
-            let message = if detail.is_empty() {
-                format!("wpctl set-profile exited with {}", output.status)
-            } else {
-                format!("wpctl set-profile failed: {detail}")
-            };
-            return Err(BluetoothError::Operation(message).into());
-        }
-        tokio::time::sleep(AUDIO_PROFILE_SETTLE_DELAY).await;
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Bluetooth Service Orchestrator
 // ---------------------------------------------------------------------------
 
@@ -956,7 +865,7 @@ impl<T: BluetoothAdapter, A: BluetoothAudioProfileProvider> BluetoothService<T, 
         self.scan_deadline.is_some()
     }
 
-    /// Refreshes adapter/device state, enriches connected devices with `wpctl` audio profiles,
+    /// Refreshes adapter/device state, enriches connected devices with `PipeWire` audio profiles,
     /// and pushes [`BackendEvent::BtUpdated`].
     pub async fn refresh(&mut self, error_override: Option<String>) {
         match self.adapter.snapshot().await {
@@ -973,8 +882,8 @@ impl<T: BluetoothAdapter, A: BluetoothAudioProfileProvider> BluetoothService<T, 
                             }
                         }
                         Err(err) => {
-                            // CONTEXT: Graceful degradation when wpctl is unavailable or older.
-                            tracing::debug!(error = %err, "wpctl audio profile lookup unavailable");
+                            // CONTEXT: Graceful degradation when PipeWire is unavailable.
+                            tracing::debug!(error = %err, "PipeWire audio profile lookup unavailable");
                         }
                     }
                 }
@@ -1169,7 +1078,8 @@ enum DeviceOp {
 }
 
 /// Runs the production `BlueZ` Bluetooth worker loop on the Tokio runtime.
-pub async fn run_bluetooth_worker(
+pub async fn run_bluetooth_worker<P: BluetoothAudioProfileProvider + 'static>(
+    audio_profiles: Arc<P>,
     mut cmd_rx: mpsc::UnboundedReceiver<BluetoothCommand>,
     event_tx: async_channel::Sender<BackendEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -1200,6 +1110,7 @@ pub async fn run_bluetooth_worker(
                             ).await {
                                 run_connected_bt_loop(
                                     Arc::new(reconnected),
+                                    audio_profiles,
                                     registry,
                                     cmd_rx,
                                     event_tx,
@@ -1219,19 +1130,31 @@ pub async fn run_bluetooth_worker(
             }
         };
 
-    run_connected_bt_loop(adapter, registry, cmd_rx, event_tx, shutdown_rx).await;
+    run_connected_bt_loop(
+        adapter,
+        audio_profiles,
+        registry,
+        cmd_rx,
+        event_tx,
+        shutdown_rx,
+    )
+    .await;
 }
 
-async fn run_connected_bt_loop(
+async fn run_connected_bt_loop<P: BluetoothAudioProfileProvider + 'static>(
     adapter: Arc<BluezBluetoothAdapter>,
+    audio_profiles: Arc<P>,
     registry: PairingRegistry,
     mut cmd_rx: mpsc::UnboundedReceiver<BluetoothCommand>,
     event_tx: async_channel::Sender<BackendEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let audio = Arc::new(WpctlAudioProfileProvider);
-    let mut service =
-        BluetoothService::new(Arc::clone(&adapter), audio, event_tx, registry.clone());
+    let mut service = BluetoothService::new(
+        Arc::clone(&adapter),
+        audio_profiles,
+        event_tx,
+        registry.clone(),
+    );
     service.refresh(None).await;
 
     let mut bt_events = adapter.events().await.ok();

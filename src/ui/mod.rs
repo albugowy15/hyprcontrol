@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod assets;
+pub mod audio_view;
 pub mod battery_view;
 pub mod bluetooth_view;
 pub mod components;
