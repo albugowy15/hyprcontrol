@@ -15,6 +15,8 @@ Manage Wi-Fi, Bluetooth, Battery & Power, and Audio in one sharp, minimal, keybo
 
 </div>
 
+https://github.com/user-attachments/assets/e6bf17ab-a91c-4e16-a86e-93b5d5e8b2da
+
 ## Features
 
 HyprControl is a unified system control center for managing network, Bluetooth, battery & power, and native PipeWire audio settings in one place.
