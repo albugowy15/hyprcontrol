@@ -15,11 +15,22 @@ pub enum ActiveTab {
     Battery,
     /// Audio devices, application streams, and live level meters.
     Audio,
+    /// Appearance, colorscheme, and typography configuration.
+    Settings,
 }
 
 impl ActiveTab {
-    /// Ordered list of all tabs shown in the sidebar.
-    pub const ALL: [Self; 4] = [Self::Wifi, Self::Bluetooth, Self::Battery, Self::Audio];
+    /// Ordered list of primary device tabs shown at the top of the sidebar.
+    pub const PRIMARY: [Self; 4] = [Self::Wifi, Self::Bluetooth, Self::Battery, Self::Audio];
+
+    /// Ordered list of all tabs supporting keyboard shortcuts.
+    pub const ALL: [Self; 5] = [
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::Battery,
+        Self::Audio,
+        Self::Settings,
+    ];
 
     /// Returns the human-readable sidebar label for this tab.
     ///
@@ -32,6 +43,7 @@ impl ActiveTab {
     /// assert_eq!(ActiveTab::Bluetooth.label(), "Bluetooth");
     /// assert_eq!(ActiveTab::Battery.label(), "Battery");
     /// assert_eq!(ActiveTab::Audio.label(), "Audio");
+    /// assert_eq!(ActiveTab::Settings.label(), "Settings");
     /// ```
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -40,6 +52,7 @@ impl ActiveTab {
             Self::Bluetooth => "Bluetooth",
             Self::Battery => "Battery",
             Self::Audio => "Audio",
+            Self::Settings => "Settings",
         }
     }
 
@@ -54,6 +67,7 @@ impl ActiveTab {
     /// assert_eq!(ActiveTab::Bluetooth.shortcut_key(), '2');
     /// assert_eq!(ActiveTab::Battery.shortcut_key(), '3');
     /// assert_eq!(ActiveTab::Audio.shortcut_key(), '4');
+    /// assert_eq!(ActiveTab::Settings.shortcut_key(), '5');
     /// ```
     #[must_use]
     pub const fn shortcut_key(self) -> char {
@@ -62,6 +76,7 @@ impl ActiveTab {
             Self::Bluetooth => '2',
             Self::Battery => '3',
             Self::Audio => '4',
+            Self::Settings => '5',
         }
     }
 }
@@ -107,6 +122,12 @@ mod tests {
         fn parses_audio_tab_flag() {
             let parsed = CliArgs::try_parse_from(["hyprcontrol", "--tab", "audio"]);
             assert_eq!(parsed.ok().and_then(|a| a.tab), Some(ActiveTab::Audio));
+        }
+
+        #[test]
+        fn parses_settings_tab_flag() {
+            let parsed = CliArgs::try_parse_from(["hyprcontrol", "--tab", "settings"]);
+            assert_eq!(parsed.ok().and_then(|a| a.tab), Some(ActiveTab::Settings));
         }
 
         #[test]

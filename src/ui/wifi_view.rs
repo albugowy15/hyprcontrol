@@ -197,7 +197,7 @@ impl<B: BackendClient> WifiView<B> {
                     .child(icon_svg(ICON_WIFI_4, 16.0, theme::accent()))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme::text_px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::fg())
                             .child("Wi-Fi"),
@@ -312,7 +312,7 @@ impl<B: BackendClient> WifiView<B> {
                                             .items_center()
                                             .gap(px(8.0))
                                             .cursor_pointer()
-                                            .text_size(px(10.0))
+                                            .text_size(theme::text_px(10.0))
                                             .text_color(theme::fg())
                                             .on_click(cx.listener(|this, _evt, _window, cx| {
                                                 this.open_menu_ssid = None;
@@ -357,7 +357,7 @@ impl<B: BackendClient> WifiView<B> {
                             .child(badge("CONNECTED", BadgeTone::Accent))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(theme::text_px(12.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme::fg())
                                     .truncate()
@@ -366,7 +366,7 @@ impl<B: BackendClient> WifiView<B> {
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .text_color(theme::fg_muted())
                             .child(subtitle),
                     ),
@@ -460,7 +460,7 @@ impl<B: BackendClient> WifiView<B> {
                                             .items_center()
                                             .gap(px(8.0))
                                             .cursor_pointer()
-                                            .text_size(px(10.0))
+                                            .text_size(theme::text_px(10.0))
                                             .text_color(theme::fg())
                                             .on_click(cx.listener(|this, _evt, _window, cx| {
                                                 this.open_menu_ssid = None;
@@ -481,7 +481,7 @@ impl<B: BackendClient> WifiView<B> {
                                                     .items_center()
                                                     .gap(px(8.0))
                                                     .cursor_pointer()
-                                                    .text_size(px(10.0))
+                                                    .text_size(theme::text_px(10.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme::danger())
                                                     .on_click(cx.listener(
@@ -533,7 +533,7 @@ impl<B: BackendClient> WifiView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme::text_px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::fg())
                             .truncate()
@@ -589,7 +589,7 @@ impl<B: BackendClient> WifiView<B> {
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_size(px(11.0))
+                                        .text_size(theme::text_px(11.0))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme::fg())
                                         .truncate()
@@ -609,7 +609,7 @@ impl<B: BackendClient> WifiView<B> {
                         )
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(theme::text_px(10.0))
                                 .text_color(theme::fg_muted())
                                 .child(subtitle),
                         )
@@ -620,7 +620,7 @@ impl<B: BackendClient> WifiView<B> {
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(theme::text_px(10.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme::fg_muted())
                                         .child("Password"),
@@ -677,14 +677,14 @@ impl<B: BackendClient> WifiView<B> {
                         .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::text_px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme::fg())
                                 .child(format!("ENTERPRISE NETWORK: {ssid}")),
                         )
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(theme::text_px(10.0))
                                 .text_color(theme::fg_muted())
                                 .child(format!(
                                     "{subtitle} — configure 802.1X identity and certificates in nm-connection-editor."
@@ -818,7 +818,7 @@ impl<B: BackendClient> Render for WifiView<B> {
                 "AVAILABLE NETWORKS",
                 Some(
                     div()
-                        .text_size(px(9.0))
+                        .text_size(theme::text_px(9.0))
                         .text_color(theme::fg_muted())
                         .child(count_label)
                         .into_any_element(),

@@ -215,3 +215,32 @@ async fn mock_backend_client_records_audio_commands_and_events() {
         Some(BackendEvent::AudioLevelsUpdated(Box::new(levels)))
     );
 }
+
+#[tokio::test]
+async fn ipc_client_delivers_settings_tab_switch_event() {
+    let path = unique_socket_path("settings");
+    let listener_pair = bind_ipc_listener(&path);
+    assert!(listener_pair.is_ok());
+    let Ok((listener, _guard)) = listener_pair else {
+        return;
+    };
+
+    let (tx, rx) = async_channel::unbounded();
+    let server = tokio::spawn(run_ipc_server(listener, tx));
+
+    let activated = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || try_activate_existing_with(&path, Some(ActiveTab::Settings), &NoopFocuser)
+    })
+    .await;
+
+    assert!(matches!(activated, Ok(Ok(true))));
+
+    let received = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert_eq!(
+        received.ok().and_then(Result::ok),
+        Some(BackendEvent::FocusAndSwitchTab(Some(ActiveTab::Settings)))
+    );
+
+    server.abort();
+}

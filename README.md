@@ -46,6 +46,7 @@ HyprControl is a unified system control center for managing network, Bluetooth, 
 
 ### Shell & UX
 - **Single-instance focus**: launching HyprControl while already open pulls the existing window to your active Hyprland workspace, focuses it, and switches directly to the requested tab.
+- **Settings & Configuration**: persistent TOML configuration (`~/.config/hyprcontrol/config.toml`) with 5 dark/light colorschemes (`default`, `catppuccin`, `tokyonight`, `gruvbox`, `rose-pine`), optional hex overrides, system/dark/light appearance mode, font family picker, and font size scaling.
 - **Confirmation dialogs** before destructive actions (**Disconnect**, **Forget**, **Remove**).
 - **Floating error toasts** with automatic dismissal and manual close so errors never shift the layout.
 
@@ -161,7 +162,32 @@ hyprcontrol --tab wifi       # opens or switches to Wi-Fi tab
 hyprcontrol --tab bluetooth  # opens or switches to Bluetooth tab
 hyprcontrol --tab battery    # opens or switches to Battery & Power tab
 hyprcontrol --tab audio      # opens or switches to Audio tab
+hyprcontrol --tab settings   # opens or switches to Settings tab
 ```
+
+## Settings & Configuration
+
+Configuration is stored at `$XDG_CONFIG_HOME/hyprcontrol/config.toml` (falling back to `~/.config/hyprcontrol/config.toml`). Changes made in the **Settings** tab apply immediately and are saved automatically; manual edits to `config.toml` are loaded on startup.
+
+```toml
+colorscheme = "default" # "default" | "catppuccin" | "tokyonight" | "gruvbox" | "rose-pine"
+appearance = "system"   # "system" | "dark" | "light"
+font_family = "JetBrainsMono Nerd Font"
+font_size = 11.0        # clamped to 8.0..=20.0
+
+# Optional custom hex overrides (#RRGGBB or #RRGGBBAA).
+# Keys in [colors] apply to both modes; mode-specific tables take precedence.
+[colors]
+# accent = "#36C692"
+
+[colors.dark]
+# bg = "#101010"
+
+[colors.light]
+# bg = "#F3F7F5"
+```
+
+When `appearance = "system"`, HyprControl follows the desktop dark/light preference reported via `xdg-desktop-portal` and updates live when it changes.
 
 ## Keyboard Shortcuts
 
@@ -171,6 +197,7 @@ hyprcontrol --tab audio      # opens or switches to Audio tab
 | `2` | Switch to Bluetooth tab |
 | `3` | Switch to Battery tab |
 | `4` | Switch to Audio tab |
+| `5` | Switch to Settings tab |
 | `Ctrl+R` | Rescan / refresh active tab |
 | `Esc` | Dismiss open modal/dropdown, or close window |
 | `Ctrl+Q` | Quit HyprControl |

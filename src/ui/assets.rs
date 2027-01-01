@@ -52,6 +52,8 @@ pub const ICON_MIC: &str = "icons/mic.svg";
 pub const ICON_MIC_OFF: &str = "icons/mic-off.svg";
 /// Icon asset path for dropdown chevrons.
 pub const ICON_CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+/// Icon asset path for the Settings tab header.
+pub const ICON_SETTINGS: &str = "icons/settings.svg";
 
 const SVG_WIFI_1: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M1.5 5.5a9.5 9.5 0 0 1 13 0" opacity="0.22"/><path d="M3.7 8a6.2 6.2 0 0 1 8.6 0" opacity="0.22"/><path d="M6 10.5a3 3 0 0 1 4 0" opacity="0.22"/><rect x="7.1" y="12.2" width="1.8" height="1.8" fill="currentColor" stroke="none"/></svg>"#;
 
@@ -101,10 +103,12 @@ const SVG_MIC_OFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 const SVG_CHEVRON_DOWN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M4 6l4 4 4-4"/></svg>"#;
 
+const SVG_SETTINGS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>"#;
+
 /// Embedded static SVG asset provider passed to `gpui::Application::with_assets`.
 pub struct EmbeddedAssets;
 
-const ALL_ICONS: [(&str, &str); 24] = [
+const ALL_ICONS: [(&str, &str); 25] = [
     (ICON_WIFI_1, SVG_WIFI_1),
     (ICON_WIFI_2, SVG_WIFI_2),
     (ICON_WIFI_3, SVG_WIFI_3),
@@ -129,6 +133,7 @@ const ALL_ICONS: [(&str, &str); 24] = [
     (ICON_MIC, SVG_MIC),
     (ICON_MIC_OFF, SVG_MIC_OFF),
     (ICON_CHEVRON_DOWN, SVG_CHEVRON_DOWN),
+    (ICON_SETTINGS, SVG_SETTINGS),
 ];
 
 impl AssetSource for EmbeddedAssets {

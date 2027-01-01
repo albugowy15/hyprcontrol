@@ -165,7 +165,7 @@ pub fn action_button(
         .border_color(border_color)
         .bg(bg)
         .text_color(text_color)
-        .text_size(px(10.0))
+        .text_size(theme::text_px(10.0))
         .font_weight(weight)
         .rounded_none()
         .flex_shrink_0()
@@ -228,7 +228,7 @@ pub fn split_button(
         .items_center()
         .justify_center()
         .text_color(text_color)
-        .text_size(px(10.0))
+        .text_size(theme::text_px(10.0))
         .font_weight(weight)
         .whitespace_nowrap();
 
@@ -293,7 +293,7 @@ pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> AnyElement {
         .border_color(border_color)
         .bg(bg)
         .text_color(text_color)
-        .text_size(px(9.0))
+        .text_size(theme::text_px(9.0))
         .font_weight(FontWeight::BOLD)
         .rounded_none()
         .flex_shrink_0()
@@ -320,7 +320,7 @@ pub fn security_badge(kind: WifiSecurityKind) -> AnyElement {
         .border_color(theme::border_warning())
         .bg(theme::warning_bg())
         .text_color(theme::warning())
-        .text_size(px(9.0))
+        .text_size(theme::text_px(9.0))
         .font_weight(FontWeight::BOLD)
         .rounded_none()
         .flex_shrink_0()
@@ -356,7 +356,7 @@ pub fn stat_card(
         .rounded_none()
         .child(
             div()
-                .text_size(px(9.0))
+                .text_size(theme::text_px(9.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme::fg_muted())
                 .whitespace_nowrap()
@@ -364,7 +364,7 @@ pub fn stat_card(
         )
         .child(
             div()
-                .text_size(px(val_px))
+                .text_size(theme::text_px(val_px))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme::fg())
                 .whitespace_nowrap()
@@ -384,7 +384,7 @@ pub fn section_header(label: impl Into<SharedString>, right: Option<AnyElement>)
         .justify_between()
         .child(
             div()
-                .text_size(px(9.0))
+                .text_size(theme::text_px(9.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme::fg_muted())
                 .whitespace_nowrap()
@@ -439,7 +439,7 @@ pub fn error_toast(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(9.0))
+                        .text_size(theme::text_px(9.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme::border_danger())
                         .child("ERROR"),
@@ -455,7 +455,7 @@ pub fn error_toast(
         )
         .child(
             div()
-                .text_size(px(10.0))
+                .text_size(theme::text_px(10.0))
                 .text_color(theme::danger())
                 .child(message.into()),
         )
@@ -483,14 +483,14 @@ pub fn empty_state(
         .rounded_none()
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(theme::text_px(11.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme::fg())
                 .child(title.into()),
         )
         .child(
             div()
-                .text_size(px(10.0))
+                .text_size(theme::text_px(10.0))
                 .text_color(theme::fg_muted())
                 .child(subtitle.into()),
         )
@@ -552,7 +552,7 @@ pub fn confirm_danger_modal(
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme::text_px(11.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::danger())
                             .truncate()
@@ -569,7 +569,7 @@ pub fn confirm_danger_modal(
             )
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(theme::text_px(10.0))
                     .text_color(theme::fg_muted())
                     .child(message.into()),
             )

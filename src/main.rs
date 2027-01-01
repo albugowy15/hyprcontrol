@@ -8,6 +8,7 @@ use tracing_subscriber::EnvFilter;
 
 use hyprcontrol::backend::BackendHandle;
 use hyprcontrol::cli::{ActiveTab, CliArgs};
+use hyprcontrol::config;
 use hyprcontrol::ipc;
 use hyprcontrol::ui::app::HyprControlApp;
 use hyprcontrol::ui::assets::EmbeddedAssets;
@@ -28,6 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (_backend_handle, backend) = BackendHandle::start()?;
     let initial_tab = args.tab.unwrap_or(ActiveTab::Wifi);
+    let config_path = config::config_path();
+    let (initial_config, config_warning) = config::load_config_from(&config_path);
 
     gpui_platform::application()
         .with_assets(EmbeddedAssets)
@@ -44,7 +47,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
 
             let open_task = cx.open_window(options, move |window, cx| {
-                let view = cx.new(|cx| HyprControlApp::new(backend, initial_tab, window, cx));
+                let view = cx.new(|cx| {
+                    HyprControlApp::new(
+                        backend,
+                        initial_tab,
+                        initial_config,
+                        config_path,
+                        config_warning,
+                        window,
+                        cx,
+                    )
+                });
                 let handle = view.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
                 view

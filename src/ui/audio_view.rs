@@ -387,7 +387,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(icon_svg(ICON_VOLUME_HIGH, 16.0, theme::accent()))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme::text_px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::fg())
                             .child("Audio"),
@@ -434,7 +434,8 @@ impl<B: BackendClient> AudioView<B> {
                 .id(("audio-sub-tab", idx))
                 .relative()
                 .flex_1()
-                .h(px(30.0))
+                .min_h(px(30.0))
+                .py(px(5.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -444,7 +445,7 @@ impl<B: BackendClient> AudioView<B> {
                 } else {
                     theme::surface()
                 })
-                .text_size(px(10.0))
+                .text_size(theme::text_px(10.0))
                 .font_weight(if is_active {
                     FontWeight::BOLD
                 } else {
@@ -694,7 +695,7 @@ impl<B: BackendClient> AudioView<B> {
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pct_color)
                             .child(format!("{vol}%")),
@@ -775,7 +776,7 @@ impl<B: BackendClient> AudioView<B> {
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(9.0))
+                        .text_size(theme::text_px(9.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::fg())
                         .truncate()
@@ -857,7 +858,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .font_weight(if selected {
                                 FontWeight::BOLD
                             } else {
@@ -902,7 +903,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme::text_px(11.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::fg())
                             .truncate()
@@ -921,7 +922,7 @@ impl<B: BackendClient> AudioView<B> {
             title_col = title_col.child(
                 div()
                     .min_w_0()
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .truncate()
                     .child(media.clone()),
@@ -1039,7 +1040,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme::text_px(11.0))
                             .font_weight(if dev.is_default {
                                 FontWeight::BOLD
                             } else {
@@ -1056,7 +1057,7 @@ impl<B: BackendClient> AudioView<B> {
                 div()
                     .pl(px(16.0))
                     .min_w_0()
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .truncate()
                     .child(route.clone()),
@@ -1140,7 +1141,7 @@ impl<B: BackendClient> AudioView<B> {
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(11.0))
+                    .text_size(theme::text_px(11.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::fg())
                     .truncate()
@@ -1173,7 +1174,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(9.0))
+                            .text_size(theme::text_px(9.0))
                             .text_color(theme::fg_muted())
                             .truncate()
                             .child(subtitle),
@@ -1260,7 +1261,7 @@ impl<B: BackendClient> AudioView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .font_weight(if profile.active {
                                 FontWeight::BOLD
                             } else {
@@ -1338,7 +1339,7 @@ impl<B: BackendClient> AudioView<B> {
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::text_px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme::fg())
                                 .child("AUDIO PROFILE"),
@@ -1358,7 +1359,7 @@ impl<B: BackendClient> AudioView<B> {
                 )
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(theme::text_px(10.0))
                         .text_color(theme::fg_muted())
                         .truncate()
                         .child(card.description.clone()),

@@ -190,19 +190,30 @@ impl Render for TextInput {
             .flex()
             .flex_row()
             .items_center()
-            .text_size(px(11.0))
+            .text_size(theme::text_px(11.0))
             .text_color(text_color)
             .whitespace_nowrap();
 
         if is_empty && is_focused {
             text_row = text_row
-                .child(div().w(px(1.5)).h(px(13.0)).mr(px(1.0)).bg(theme::accent()))
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .h(theme::text_px(13.0))
+                        .mr(px(1.0))
+                        .bg(theme::accent()),
+                )
                 .child(display_text);
         } else {
             text_row = text_row.child(display_text);
             if is_focused {
-                text_row =
-                    text_row.child(div().w(px(1.5)).h(px(13.0)).ml(px(1.0)).bg(theme::accent()));
+                text_row = text_row.child(
+                    div()
+                        .w(px(1.5))
+                        .h(theme::text_px(13.0))
+                        .ml(px(1.0))
+                        .bg(theme::accent()),
+                );
             }
         }
 
@@ -211,7 +222,8 @@ impl Render for TextInput {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .w_full()
-            .h(px(34.0))
+            .min_h(px(34.0))
+            .py(px(6.0))
             .px(px(10.0))
             .flex()
             .flex_row()

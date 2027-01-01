@@ -1,21 +1,24 @@
 //! Root GPUI application shell with titles-only sidebar, tab routing, and IPC event loop.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     Anchor, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, anchored, deferred, div, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, WindowAppearance, anchored, deferred, div, px,
 };
 
 use crate::backend::traits::BackendClient;
 use crate::cli::ActiveTab;
+use crate::config::Config;
 use crate::models::BackendEvent;
 use crate::ui::audio_view::AudioView;
 use crate::ui::battery_view::BatteryView;
 use crate::ui::bluetooth_view::BluetoothView;
 use crate::ui::components::{ErrorToastEvent, error_toast};
+use crate::ui::settings_view::{SettingsChangedEvent, SettingsView};
 use crate::ui::theme;
 use crate::ui::wifi_view::WifiView;
 
@@ -33,12 +36,15 @@ struct ErrorToast {
 /// Top-level GPUI view hosting the sidebar, active tab view, toast stack, and IPC event loop.
 pub struct HyprControlApp<B: BackendClient> {
     _backend: Arc<B>,
+    config: Config,
+    system_is_dark: bool,
     active_tab: ActiveTab,
     focus_handle: FocusHandle,
     wifi: Entity<WifiView<B>>,
     bluetooth: Entity<BluetoothView<B>>,
     battery: Entity<BatteryView<B>>,
     audio: Entity<AudioView<B>>,
+    settings: Entity<SettingsView>,
     toasts: Vec<ErrorToast>,
     next_toast_id: u64,
     last_wifi_error: Option<String>,
@@ -46,6 +52,7 @@ pub struct HyprControlApp<B: BackendClient> {
     last_battery_error: Option<String>,
     last_audio_error: Option<String>,
     _toast_subs: Vec<Subscription>,
+    _appearance_sub: Subscription,
     _event_task: Task<()>,
 }
 
@@ -56,17 +63,32 @@ impl<B: BackendClient> Focusable for HyprControlApp<B> {
 }
 
 impl<B: BackendClient> HyprControlApp<B> {
+    fn window_is_dark(appearance: WindowAppearance) -> bool {
+        matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        )
+    }
+
     /// Creates the root application shell and starts consuming backend events.
     pub fn new(
         backend: Arc<B>,
         initial_tab: ActiveTab,
+        config: Config,
+        config_path: PathBuf,
+        config_warning: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let system_is_dark = Self::window_is_dark(window.appearance());
+        let resolved = config.appearance.resolve(system_is_dark);
+        theme::apply(&config, resolved);
+
         let wifi = cx.new(|cx| WifiView::new(Arc::clone(&backend), cx));
         let bluetooth = cx.new(|cx| BluetoothView::new(Arc::clone(&backend), cx));
         let battery = cx.new(|_cx| BatteryView::new(Arc::clone(&backend)));
         let audio = cx.new(|_cx| AudioView::new(Arc::clone(&backend)));
+        let settings = cx.new(|cx| SettingsView::new(config.clone(), config_path, resolved, cx));
         let focus_handle = cx.focus_handle();
 
         if initial_tab == ActiveTab::Audio {
@@ -86,7 +108,35 @@ impl<B: BackendClient> HyprControlApp<B> {
             cx.subscribe(&audio, |this, _view, ErrorToastEvent(msg), cx| {
                 this.push_error_toast(msg, cx);
             }),
+            cx.subscribe(&settings, |this, _view, ErrorToastEvent(msg), cx| {
+                this.push_error_toast(msg, cx);
+            }),
+            cx.subscribe_in(
+                &settings,
+                window,
+                |this, _view, SettingsChangedEvent(next), window, cx| {
+                    this.config = next.clone();
+                    let next_resolved = this.config.appearance.resolve(this.system_is_dark);
+                    theme::apply(&this.config, next_resolved);
+                    this.settings.update(cx, |view, cx| {
+                        view.set_resolved_appearance(next_resolved, cx);
+                    });
+                    window.refresh();
+                    cx.notify();
+                },
+            ),
         ];
+
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_is_dark = Self::window_is_dark(window.appearance());
+            let next_resolved = this.config.appearance.resolve(this.system_is_dark);
+            theme::apply(&this.config, next_resolved);
+            this.settings.update(cx, |view, cx| {
+                view.set_resolved_appearance(next_resolved, cx);
+            });
+            window.refresh();
+            cx.notify();
+        });
 
         let event_rx = backend.events();
         let event_task = cx.spawn_in(window, async move |this, cx| {
@@ -100,14 +150,17 @@ impl<B: BackendClient> HyprControlApp<B> {
             }
         });
 
-        Self {
+        let mut app = Self {
             _backend: backend,
+            config,
+            system_is_dark,
             active_tab: initial_tab,
             focus_handle,
             wifi,
             bluetooth,
             battery,
             audio,
+            settings,
             toasts: Vec::new(),
             next_toast_id: 0,
             last_wifi_error: None,
@@ -115,8 +168,15 @@ impl<B: BackendClient> HyprControlApp<B> {
             last_battery_error: None,
             last_audio_error: None,
             _toast_subs: toast_subs,
+            _appearance_sub: appearance_sub,
             _event_task: event_task,
+        };
+
+        if let Some(warning) = config_warning {
+            app.push_error_toast(&warning, cx);
         }
+
+        app
     }
 
     fn sync_backend_error(slot: &mut Option<String>, incoming: Option<&str>) -> Option<String> {
@@ -259,7 +319,7 @@ impl<B: BackendClient> HyprControlApp<B> {
                     self.bluetooth
                         .update(cx, BluetoothView::trigger_audio_refresh);
                 }
-                ActiveTab::Battery => {}
+                ActiveTab::Battery | ActiveTab::Settings => {}
                 ActiveTab::Audio => {
                     self.audio
                         .update(cx, |view, cx| view.set_tab_active(true, cx));
@@ -288,6 +348,7 @@ impl<B: BackendClient> HyprControlApp<B> {
                 ActiveTab::Bluetooth => self.bluetooth.update(cx, BluetoothView::trigger_refresh),
                 ActiveTab::Battery => self.battery.update(cx, BatteryView::trigger_refresh),
                 ActiveTab::Audio => self.audio.update(cx, AudioView::trigger_refresh),
+                ActiveTab::Settings => {}
             }
             return;
         }
@@ -315,6 +376,13 @@ impl<B: BackendClient> HyprControlApp<B> {
                     }
                     open
                 }
+                ActiveTab::Settings => {
+                    let open = self.settings.read(cx).has_open_overlay();
+                    if open {
+                        self.settings.update(cx, SettingsView::dismiss_overlay);
+                    }
+                    open
+                }
             };
             if !dismissed {
                 cx.quit();
@@ -331,55 +399,65 @@ impl<B: BackendClient> HyprControlApp<B> {
         }
     }
 
+    fn render_nav_item(
+        &self,
+        idx: usize,
+        tab: ActiveTab,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = self.active_tab == tab;
+        let mut item = div()
+            .id(("sidebar-nav", idx))
+            .relative()
+            .w_full()
+            .min_h(px(34.0))
+            .py(px(6.0))
+            .px(px(12.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded_none()
+            .cursor_pointer()
+            .bg(if is_active {
+                theme::surface_active()
+            } else {
+                theme::surface()
+            })
+            .text_size(theme::text_px(11.0))
+            .font_weight(if is_active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if is_active {
+                theme::fg()
+            } else {
+                theme::fg_muted()
+            })
+            .on_click(cx.listener(move |this, _evt, _window, cx| {
+                this.switch_tab(tab, cx);
+            }));
+
+        if is_active {
+            item = item.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.0))
+                    .bg(theme::accent()),
+            );
+        }
+
+        // CONTEXT: Finalized spec keeps sidebar nav items title-only (no numbers, dots, or hints).
+        item.child(tab.label())
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div().w_full().flex().flex_col().gap(px(4.0));
-        for (idx, tab) in ActiveTab::ALL.into_iter().enumerate() {
-            let is_active = self.active_tab == tab;
-            let mut item = div()
-                .id(("sidebar-nav", idx))
-                .relative()
-                .w_full()
-                .h(px(34.0))
-                .px(px(12.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .rounded_none()
-                .cursor_pointer()
-                .bg(if is_active {
-                    theme::surface_active()
-                } else {
-                    theme::surface()
-                })
-                .text_size(px(11.0))
-                .font_weight(if is_active {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if is_active {
-                    theme::fg()
-                } else {
-                    theme::fg_muted()
-                })
-                .on_click(cx.listener(move |this, _evt, _window, cx| {
-                    this.switch_tab(tab, cx);
-                }));
-
-            if is_active {
-                item = item.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .w(px(2.0))
-                        .h(px(34.0))
-                        .bg(theme::accent()),
-                );
-            }
-
-            // CONTEXT: Finalized spec keeps sidebar nav items title-only (no numbers, dots, or hints).
-            nav = nav.child(item.child(tab.label()));
+        for (idx, tab) in ActiveTab::PRIMARY.into_iter().enumerate() {
+            nav = nav.child(self.render_nav_item(idx, tab, cx));
         }
 
         div()
@@ -390,7 +468,7 @@ impl<B: BackendClient> HyprControlApp<B> {
             .border_r_1()
             .border_color(theme::border())
             .pt(px(18.0))
-            .pb(px(16.0))
+            .pb(px(12.0))
             .px(px(12.0))
             .flex()
             .flex_col()
@@ -402,19 +480,28 @@ impl<B: BackendClient> HyprControlApp<B> {
                     .gap(px(3.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme::text_px(11.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::accent())
                             .child("HYPRCONTROL"),
                     )
                     .child(
                         div()
-                            .text_size(px(9.0))
+                            .text_size(theme::text_px(9.0))
                             .text_color(theme::fg_muted())
                             .child("wayland · hyprland"),
                     ),
             )
             .child(nav)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w_full()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(self.render_nav_item(ActiveTab::PRIMARY.len(), ActiveTab::Settings, cx)),
+            )
     }
 }
 
@@ -425,6 +512,7 @@ impl<B: BackendClient> Render for HyprControlApp<B> {
             ActiveTab::Bluetooth => self.bluetooth.clone().into_any_element(),
             ActiveTab::Battery => self.battery.clone().into_any_element(),
             ActiveTab::Audio => self.audio.clone().into_any_element(),
+            ActiveTab::Settings => self.settings.clone().into_any_element(),
         };
 
         let mut root = div()
@@ -434,7 +522,7 @@ impl<B: BackendClient> Render for HyprControlApp<B> {
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
             .bg(theme::bg())
-            .font_family(theme::FONT_FAMILY)
+            .font_family(SharedString::from(self.config.font_family.clone()))
             .flex()
             .flex_row()
             .child(self.render_sidebar(cx))

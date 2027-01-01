@@ -82,7 +82,7 @@ impl<B: BackendClient> BatteryView<B> {
             .child(icon_svg(ICON_BATTERY, 16.0, theme::accent()))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::text_px(14.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::fg())
                     .child("Battery & Power"),
@@ -139,7 +139,7 @@ impl<B: BackendClient> BatteryView<B> {
             .gap(px(10.0))
             .child(
                 div()
-                    .text_size(px(28.0))
+                    .text_size(theme::text_px(28.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::fg())
                     .child(format!("{pct_rounded}%")),
@@ -151,7 +151,7 @@ impl<B: BackendClient> BatteryView<B> {
         ) {
             pct_row = pct_row.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme::text_px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::fg_muted())
                     .child(m.status.display_label()),
@@ -175,14 +175,14 @@ impl<B: BackendClient> BatteryView<B> {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::fg_muted())
                             .child("Remaining Time"),
                     )
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(theme::text_px(16.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::accent())
                             .child(format_duration_hm(secs)),
@@ -290,7 +290,7 @@ impl<B: BackendClient> BatteryView<B> {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme::text_px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::fg())
                             .truncate()
@@ -304,7 +304,7 @@ impl<B: BackendClient> BatteryView<B> {
             )
             .child(
                 div()
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .child(profile.description.clone()),
             );
@@ -382,7 +382,7 @@ impl<B: BackendClient> BatteryView<B> {
         if let (Some(ac), Some(bat)) = (&profiles.ac_profile, &profiles.battery_profile) {
             card = card.child(
                 div()
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .child(format!("Defaults: AC {ac} · Battery {bat}")),
             );

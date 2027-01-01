@@ -262,7 +262,7 @@ impl<B: BackendClient> BluetoothView<B> {
             } else {
                 theme::fg()
             })
-            .text_size(px(10.0))
+            .text_size(theme::text_px(10.0))
             .font_weight(FontWeight::MEDIUM)
             .rounded_none()
             .whitespace_nowrap()
@@ -295,7 +295,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .child(icon_svg(ICON_BLUETOOTH, 16.0, theme::accent()))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme::text_px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::fg())
                             .child("Bluetooth"),
@@ -349,7 +349,7 @@ impl<B: BackendClient> BluetoothView<B> {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .child(label),
             );
@@ -367,7 +367,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .child(div().size(px(6.0)).bg(theme::accent()).rounded_none())
                     .child(
                         div()
-                            .text_size(px(9.0))
+                            .text_size(theme::text_px(9.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::accent())
                             .child(scan_text),
@@ -455,7 +455,7 @@ impl<B: BackendClient> BluetoothView<B> {
                             .items_center()
                             .gap(px(8.0))
                             .cursor_pointer()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .text_color(theme::fg())
                             .on_click(cx.listener(move |this, _evt, _window, cx| {
                                 this.open_menu_address = None;
@@ -483,7 +483,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .items_center()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(10.0))
+                    .text_size(theme::text_px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::danger())
                     .on_click(cx.listener(move |this, _evt, _window, cx| {
@@ -556,7 +556,7 @@ impl<B: BackendClient> BluetoothView<B> {
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(11.0))
+                    .text_size(theme::text_px(11.0))
                     .font_weight(if dev.connected {
                         FontWeight::BOLD
                     } else {
@@ -586,7 +586,7 @@ impl<B: BackendClient> BluetoothView<B> {
                 div()
                     .min_w_0()
                     .pl(px(22.0))
-                    .text_size(px(9.0))
+                    .text_size(theme::text_px(9.0))
                     .text_color(theme::fg_muted())
                     .truncate()
                     .child(active_profile.description.clone()),
@@ -728,7 +728,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(10.0))
+                            .text_size(theme::text_px(10.0))
                             .font_weight(if profile.active {
                                 FontWeight::BOLD
                             } else {
@@ -828,7 +828,7 @@ impl<B: BackendClient> BluetoothView<B> {
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::text_px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme::fg())
                                 .child("AUDIO PROFILE"),
@@ -848,7 +848,7 @@ impl<B: BackendClient> BluetoothView<B> {
                 )
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(theme::text_px(10.0))
                         .text_color(theme::fg_muted())
                         .truncate()
                         .child(format!("{} · {}", dev.display_name(), dev.address)),
@@ -888,7 +888,7 @@ impl<B: BackendClient> BluetoothView<B> {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(22.0))
+                        .text_size(theme::text_px(22.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme::accent())
                         .child(spaced)
@@ -923,7 +923,7 @@ impl<B: BackendClient> BluetoothView<B> {
             PairingPromptKind::Authorize => (
                 "AUTHORIZE PAIRING",
                 div()
-                    .text_size(px(10.0))
+                    .text_size(theme::text_px(10.0))
                     .text_color(theme::fg_muted())
                     .child("Allow this device to pair and connect?")
                     .into_any_element(),
@@ -1001,7 +1001,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(22.0))
+                    .text_size(theme::text_px(22.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::accent())
                     .child(format!("{passkey:06}"))
@@ -1029,7 +1029,7 @@ impl<B: BackendClient> BluetoothView<B> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(22.0))
+                    .text_size(theme::text_px(22.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::accent())
                     .child(pincode.clone())
@@ -1062,14 +1062,14 @@ impl<B: BackendClient> BluetoothView<B> {
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme::text_px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme::fg())
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(theme::text_px(10.0))
                         .text_color(theme::fg_muted())
                         .child(format!("{} · {}", req.device_name, req.device_address)),
                 )
@@ -1173,7 +1173,7 @@ impl<B: BackendClient> Render for BluetoothView<B> {
                 } else {
                     theme::fg_muted()
                 })
-                .text_size(px(9.0))
+                .text_size(theme::text_px(9.0))
                 .font_weight(FontWeight::BOLD)
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _evt, _window, cx| {
